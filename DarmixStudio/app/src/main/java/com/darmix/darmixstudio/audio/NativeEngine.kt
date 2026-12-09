@@ -1,5 +1,7 @@
 package com.darmix.darmixstudio.audio
 
+import android.content.res.AssetManager
+
 object NativeEngine {
 
     init {
@@ -21,6 +23,24 @@ object NativeEngine {
     external fun setTrackStart(id: Int, startFrame: Long)
     external fun setTrackEdit(id: Int, trimStart: Long, trimEnd: Long, fadeIn: Long, fadeOut: Long)
     external fun setLoop(enabled: Boolean, start: Long, end: Long)
+    external fun setTrackEffects(id: Int, values: FloatArray)
+    external fun prepareOctave(id: Int): Boolean
+    external fun hasOctave(id: Int): Boolean
+    external fun effectsVersion(): Int
+    external fun prepareBass(id: Int): Boolean
+    external fun hasBass(id: Int): Boolean
+    external fun setSoundBank(assets: AssetManager, name: String)
+    external fun prepareVoice(id: Int): Boolean
+    external fun hasVoice(id: Int): Boolean
+    external fun voiceProgress(id: Int): Float
+    external fun prepareVocal(id: Int): Boolean
+    external fun hasVocal(id: Int): Boolean
+    external fun vocalInfo(id: Int): IntArray
+    external fun importBegin(path: String, inputRate: Int, outputRate: Int): Long
+    external fun importPush(handle: Long, samples: FloatArray, count: Int): Boolean
+    external fun importFinish(handle: Long): DoubleArray
+    external fun importCancel(handle: Long)
+    external fun renderDrums(path: String, sampleRate: Int, kit: Int, frames: LongArray, notes: IntArray, velocities: IntArray, length: Long): Boolean
     external fun trackPeaks(id: Int, buckets: Int): FloatArray
     external fun trackLength(id: Int): Long
     external fun setMetronome(enabled: Boolean, bpm: Float, beatsPerBar: Int, gain: Float)
@@ -58,6 +78,7 @@ object NativeEngine {
         stemPaths: Array<String>
     ): DoubleArray
 
+    const val EFFECTS_VERSION = 10
     const val TRANSPORT_STOPPED = 0
     const val TRANSPORT_PLAYING = 1
     const val TRANSPORT_RECORDING = 2

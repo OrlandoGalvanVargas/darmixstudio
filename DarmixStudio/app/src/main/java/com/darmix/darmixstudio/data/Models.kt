@@ -51,7 +51,7 @@ data class ProcessingSettings(
         const val TRACK_TARGET_LUFS = -20f
         const val DEFAULT_MATCH = 0.7f
         const val DEFAULT_DEREVERB = 0.5f
-        const val REVISION = 3
+        const val REVISION = 4
         const val DEFAULT_SILENCE = 24f
     }
 
@@ -109,6 +109,13 @@ data class ProcessingInfo(
 )
 
 @Serializable
+data class BackingInfo(
+    val title: String,
+    val bpm: Double = 0.0,
+    val firstBeatSeconds: Double = 0.0
+)
+
+@Serializable
 data class TrackModel(
     val id: Int,
     val name: String,
@@ -134,7 +141,10 @@ data class TrackModel(
     val trimStartFrames: Long = 0,
     val trimEndFrames: Long = -1,
     val fadeInFrames: Long = 0,
-    val fadeOutFrames: Long = 0
+    val fadeOutFrames: Long = 0,
+    val effects: TrackEffects = TrackEffects(),
+    val drums: DrumPart? = null,
+    val backing: BackingInfo? = null
 ) {
     val processedUpToDate: Boolean
         get() = processedFileName != null && processedSignature == processing.signature &&
@@ -149,6 +159,8 @@ data class TrackModel(
     val trimmed: Boolean get() = clipStart > 0 || clipEnd < lengthFrames
     val linearGain: Float get() = 10f.pow(gainDb / 20f)
     val manualOffsetFrames: Long get() = startFrame - measuredStartFrame - appliedCorrectionFrames
+    val retakeFrom: Long get() = maxOf(0L, startFrame + prerollFrames)
+    val recorded: Boolean get() = drums == null && backing == null
 }
 
 @Serializable
@@ -160,7 +172,7 @@ data class Project(
     val beatsPerBar: Int = 4,
     val metronomeOn: Boolean = false,
     val metronomeGain: Float = 0.5f,
-    val countInBars: Int = 0,
+    val countInBars: Int = 1,
     val reverbType: Int = REVERB_ROOM,
     val reverbAmount: Float = 0.5f,
     val referenceTone: ReferenceTone? = null,
@@ -193,6 +205,7 @@ data class Project(
     val startFrame: Long get() = minOf(0L, tracks.minOfOrNull { it.visibleStart } ?: 0L)
     val hasLoop: Boolean get() = loopEnd - loopStart >= sampleRate / 10
     val barFrames: Double get() = beatFrames * beatsPerBar
+    val effectsTailSeconds: Float get() = tracks.maxOfOrNull { it.effects.tailSeconds(bpm) } ?: 0f
 
     fun snap(frame: Long): Long {
         if (!snapToGrid || beatFrames <= 0.0) return frame

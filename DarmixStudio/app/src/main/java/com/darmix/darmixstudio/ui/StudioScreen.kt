@@ -1,6 +1,7 @@
 package com.darmix.darmixstudio.ui
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -9,6 +10,13 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.Surface
+import androidx.compose.material3.IconButton
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -28,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -37,7 +46,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -58,13 +66,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darmix.darmixstudio.audio.EngineStatus
 import com.darmix.darmixstudio.audio.ExportOptions
 import com.darmix.darmixstudio.audio.NativeEngine
-import com.darmix.darmixstudio.audio.Tuning
+import com.darmix.darmixstudio.data.Drums
 import com.darmix.darmixstudio.data.EqPreset
 import com.darmix.darmixstudio.data.ProcessingInfo
 import com.darmix.darmixstudio.data.ProcessingSettings
@@ -72,6 +81,7 @@ import com.darmix.darmixstudio.data.Project
 import com.darmix.darmixstudio.data.ReferenceTone
 import com.darmix.darmixstudio.data.TrackModel
 import com.darmix.darmixstudio.ui.components.LevelMeter
+import com.darmix.darmixstudio.ui.components.StepSlider
 import com.darmix.darmixstudio.ui.components.TimelineRuler
 import com.darmix.darmixstudio.ui.components.TimelineView
 import com.darmix.darmixstudio.ui.components.TrackWaveform
@@ -83,6 +93,7 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val meters by viewModel.meters.collectAsStateWithLifecycle()
     val status by viewModel.status.collectAsStateWithLifecycle()
+    val presets by viewModel.presets.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val view = LocalView.current
 
@@ -97,7 +108,14 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
         viewModel.onPermissions(result[Manifest.permission.RECORD_AUDIO] == true)
     }
     LaunchedEffect(Unit) { launcher.launch(permissions) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshBatteryState() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshBatteryState()
+        if (viewModel.ui.value.permissionDenied &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            viewModel.onPermissions(true)
+        }
+    }
 
     DisposableEffect(Unit) {
         view.keepScreenOn = true
@@ -114,6 +132,13 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
     var viewLength by rememberSaveable { mutableLongStateOf(0L) }
     var follow by rememberSaveable { mutableStateOf(true) }
     var showTuner by rememberSaveable { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var panel by rememberSaveable { mutableStateOf<String?>(null) }
+    var effectsTrack by rememberSaveable { mutableStateOf<Int?>(null) }
+    var drumsEditor by rememberSaveable { mutableStateOf<Int?>(null) }
+    val songPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importSong(uri)
+    }
 
     if (showTuner) {
         TunerScreen(viewModel, onBack = { showTuner = false })
@@ -128,10 +153,68 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                 title = { Text(project?.name ?: "Proyecto") },
                 navigationIcon = { TextButton(onClick = onBack) { Text("Volver") } },
                 actions = {
-                    TextButton(
-                        onClick = { showExport = true },
-                        enabled = ui.engineReady && ui.recordingTrackId == null && (project?.tracks?.isNotEmpty() == true)
-                    ) { Text("Exportar") }
+                    val busy = ui.recordingTrackId != null
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Exportar") },
+                                enabled = ui.engineReady && !busy && (project?.tracks?.isNotEmpty() == true),
+                                onClick = {
+                                    menuOpen = false
+                                    showExport = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Agregar música de fondo") },
+                                enabled = project != null && !busy && ui.songImport == null,
+                                onClick = {
+                                    menuOpen = false
+                                    songPicker.launch(arrayOf("audio/*"))
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Agregar batería") },
+                                enabled = project != null && !busy && !ui.drumsBusy,
+                                onClick = {
+                                    menuOpen = false
+                                    drumsEditor = 0
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Afinador") },
+                                enabled = ui.engineReady && !busy,
+                                onClick = {
+                                    menuOpen = false
+                                    showTuner = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Metrónomo y tempo") },
+                                enabled = project != null,
+                                onClick = {
+                                    menuOpen = false
+                                    panel = PANEL_TEMPO
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Mezcla y reverberación") },
+                                enabled = project != null,
+                                onClick = {
+                                    menuOpen = false
+                                    panel = PANEL_MIX
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Audio y sincronía") },
+                                enabled = project != null,
+                                onClick = {
+                                    menuOpen = false
+                                    panel = PANEL_AUDIO
+                                }
+                            )
+                        }
+                    }
                 }
             )
         }
@@ -217,21 +300,6 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                 )
             }
             item {
-                val tuning = Tuning.find(project.tuningId, project.customTuning)
-                SectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Afinador", style = MaterialTheme.typography.titleMedium)
-                            Text("${tuning.name} · ${tuning.letters}", style = MaterialTheme.typography.bodySmall)
-                        }
-                        Button(
-                            onClick = { showTuner = true },
-                            enabled = ui.engineReady && ui.recordingTrackId == null
-                        ) { Text("Abrir") }
-                    }
-                }
-            }
-            item {
                 TimelineSection(
                     project = project,
                     view = view,
@@ -270,7 +338,7 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                     onMute = { viewModel.toggleMute(track.id) },
                     onSolo = { viewModel.toggleSolo(track.id) },
                     onNudge = { viewModel.nudgeTrack(track.id, it) },
-                    onResetOffset = { viewModel.resetTrackOffset(track.id) },
+                    onResetMix = { viewModel.resetTrackMix(track.id) },
                     onRename = { renamingTrack = track.id },
                     onAdoptOffset = { viewModel.adoptTrackOffset(track.id) },
                     processing = track.id in ui.processingTracks,
@@ -296,33 +364,113 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                         onAutoTrim = { start, end -> viewModel.autoTrim(track.id, start, end) },
                         punchRange = if (project.hasLoop) project.loopStart to project.loopEnd else null,
                         punchEnabled = ui.engineReady && ui.recordingTrackId == null && meters.transport == NativeEngine.TRANSPORT_STOPPED,
-                        onPunch = { viewModel.punchRecord(track.id) }
+                        onPunch = { viewModel.punchRecord(track.id) },
+                        onRetake = { viewModel.retakeTrack(track.id) }
                     ),
+                    effects = effectsSummary(track.effects, presets),
+                    projectBpm = project.bpm,
+                    onEditDrums = { drumsEditor = track.id },
+                    onBackingTempo = { factor -> viewModel.applyBackingTempo(track.id, factor) },
+                    onShiftBacking = { beats -> viewModel.shiftBacking(track.id, beats) },
+                    preparingOctave = track.id in ui.preparingOctave && (track.effects.needsOctave || track.effects.needsBass || track.effects.needsVoice),
+                    onEffects = { effectsTrack = track.id },
                     onDelete = { deletingTrack = track.id }
                 )
             }
             item {
-                TempoSection(
-                    project = project,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { songPicker.launch(arrayOf("audio/*")) },
+                        enabled = ui.recordingTrackId == null && ui.songImport == null,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Música de fondo") }
+                    OutlinedButton(
+                        onClick = { drumsEditor = 0 },
+                        enabled = ui.recordingTrackId == null && !ui.drumsBusy,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Batería") }
+                }
+            }
+        }
+    }
+
+    val drumsProject = project
+    val editorId = drumsEditor
+    if (editorId != null && drumsProject != null) {
+        val drumTrack = drumsProject.tracks.firstOrNull { it.id == editorId && it.drums != null }
+        if (editorId != 0 && drumTrack == null) {
+            LaunchedEffect(editorId) { drumsEditor = null }
+        } else {
+            DrumsDialog(
+                project = drumsProject,
+                cursor = ui.cursor,
+                track = drumTrack,
+                onSave = { part ->
+                    drumsEditor = null
+                    viewModel.saveDrums(drumTrack?.id, part)
+                },
+                onDismiss = { drumsEditor = null }
+            )
+        }
+    }
+
+    ui.songImport?.let { value ->
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Música de fondo") },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text("Importando la canción… ${(value * 100f).roundToInt()} %", textAlign = TextAlign.Center)
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    if (ui.drumsBusy) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Batería") },
+            text = {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                    CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text("Generando la pista de batería…", textAlign = TextAlign.Center)
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    val panelProject = project
+    if (panel != null && panelProject != null) {
+        PanelDialog(onDismiss = { panel = null }) {
+            when (panel) {
+                PANEL_TEMPO -> TempoSection(
+                    project = panelProject,
                     onToggleMetronome = viewModel::toggleMetronome,
                     onBpm = viewModel::setBpm,
                     onBeats = viewModel::setBeatsPerBar,
                     onCountIn = viewModel::setCountInBars,
                     onClickGain = viewModel::setMetronomeGain
                 )
-            }
-            item {
-                MixSection(
-                    project = project,
+                PANEL_MIX -> MixSection(
+                    project = panelProject,
                     onType = viewModel::setReverbType,
                     onAmount = viewModel::setReverbAmount
                 )
-            }
-            item {
-                RouteSection(
+                PANEL_AUDIO -> RouteSection(
                     status = status,
                     ui = ui,
-                    onCalibrate = { showCalibrationIntro = true },
+                    onCalibrate = {
+                        panel = null
+                        showCalibrationIntro = true
+                    },
                     onClearCalibration = viewModel::clearCalibration,
                     onAdjustRoute = viewModel::adjustRouteCalibration,
                     onSelectInput = viewModel::selectInput,
@@ -336,6 +484,35 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                 )
             }
         }
+    }
+
+    val fxTrack = effectsTrack?.let { id -> project?.tracks?.firstOrNull { it.id == id } }
+    LaunchedEffect(effectsTrack, fxTrack == null, project == null) {
+        if (effectsTrack != null && fxTrack == null && project != null) effectsTrack = null
+    }
+    if (fxTrack != null && project != null) {
+        EffectsDialog(
+            track = fxTrack,
+            bpm = project.bpm,
+            sampleRate = project.sampleRate,
+            position = meters.position,
+            playing = meters.transport != NativeEngine.TRANSPORT_STOPPED,
+            canPlay = ui.engineReady && ui.recordingTrackId == null && ui.calibration == CalibrationPhase.Idle,
+            preparingOctave = fxTrack.id in ui.preparingOctave,
+            voiceProgress = ui.voiceProgress[fxTrack.id],
+            vocalKey = ui.vocalKeys[fxTrack.id],
+            multipleTracks = project.tracks.size > 1,
+            onPlay = viewModel::togglePlay,
+            onChange = { transform -> viewModel.updateEffects(fxTrack.id, transform) },
+            onStyle = { style -> viewModel.applyEffectStyle(fxTrack.id, style) },
+            onApplyAll = { viewModel.applyEffectsToAll(fxTrack.id) },
+            presets = presets,
+            onSavePreset = { name -> viewModel.saveEffectsPreset(fxTrack.id, name) },
+            onApplyPreset = { preset -> viewModel.applyEffectsPreset(fxTrack.id, preset) },
+            onRenamePreset = { id, name -> viewModel.renameEffectsPreset(id, name) },
+            onDeletePreset = { id -> viewModel.deleteEffectsPreset(id) },
+            onDismiss = { effectsTrack = null }
+        )
     }
 
     if (showCalibrationIntro) {
@@ -407,9 +584,9 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
         )
     }
 
-    if (showExport) {
+    if (showExport && project != null) {
         ExportDialog(
-            loopAvailable = project?.hasLoop == true,
+            project = project,
             onDismiss = { showExport = false },
             onExport = { options ->
                 showExport = false
@@ -504,6 +681,35 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { renamingTrack = null }) { Text("Cancelar") } }
         )
+    }
+}
+
+private const val PANEL_TEMPO = "tempo"
+private const val PANEL_MIX = "mezcla"
+private const val PANEL_AUDIO = "audio"
+
+@Composable
+private fun PanelDialog(onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier
+                .padding(16.dp)
+                .widthIn(max = 760.dp)
+                .fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 720.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                content()
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Cerrar") }
+            }
+        }
     }
 }
 
@@ -603,7 +809,7 @@ private fun TrackSection(
     onMute: () -> Unit,
     onSolo: () -> Unit,
     onNudge: (Double) -> Unit,
-    onResetOffset: () -> Unit,
+    onResetMix: () -> Unit,
     onRename: () -> Unit,
     onAdoptOffset: () -> Unit,
     processing: Boolean,
@@ -614,6 +820,13 @@ private fun TrackSection(
     edit: EditControls,
     onSend: (Float) -> Unit,
     reverbActive: Boolean,
+    effects: String,
+    projectBpm: Float,
+    onEditDrums: () -> Unit,
+    onBackingTempo: (Double) -> Unit,
+    onShiftBacking: (Int) -> Unit,
+    preparingOctave: Boolean,
+    onEffects: () -> Unit,
     onDelete: () -> Unit
 ) {
     SectionCard {
@@ -645,41 +858,103 @@ private fun TrackSection(
             FilterChip(selected = track.solo, onClick = onSolo, label = { Text("Solo") })
         }
         Text("Volumen ${"%+.1f".format(track.gainDb)} dB", style = MaterialTheme.typography.labelMedium)
-        Slider(value = track.gainDb, onValueChange = onGain, valueRange = -36f..12f)
+        StepSlider(value = track.gainDb, onValueChange = onGain, valueRange = -36f..12f, step = 1f)
         val panLabel = when {
             track.pan < -0.02f -> "Izquierda ${(-track.pan * 100).roundToInt()}%"
             track.pan > 0.02f -> "Derecha ${(track.pan * 100).roundToInt()}%"
             else -> "Centro"
         }
         Text("Paneo: $panLabel", style = MaterialTheme.typography.labelMedium)
-        Slider(value = track.pan, onValueChange = onPan, valueRange = -1f..1f)
+        StepSlider(value = track.pan, onValueChange = onPan, valueRange = -1f..1f, step = 0.01f)
         if (reverbActive) {
             Text("Reverberación: ${(track.send * 100).roundToInt()} %", style = MaterialTheme.typography.labelMedium)
-            Slider(value = track.send, onValueChange = onSend, valueRange = 0f..1f)
+            StepSlider(value = track.send, onValueChange = onSend, valueRange = 0f..1f)
         }
-        val manualMs = track.manualOffsetFrames * 1000.0 / sampleRate
-        Text("Ajuste manual: ${"%+.1f".format(manualMs)} ms", style = MaterialTheme.typography.labelMedium)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onNudge(-10.0) }, contentPadding = CompactPadding) { Text("−10 ms") }
-            OutlinedButton(onClick = { onNudge(-1.0) }, contentPadding = CompactPadding) { Text("−1 ms") }
-            OutlinedButton(onClick = { onNudge(1.0) }, contentPadding = CompactPadding) { Text("+1 ms") }
-            OutlinedButton(onClick = { onNudge(10.0) }, contentPadding = CompactPadding) { Text("+10 ms") }
-            TextButton(onClick = onResetOffset) { Text("Restablecer") }
+        val drums = track.drums
+        val backing = track.backing
+        if (backing != null) {
+            Text("Música de fondo", style = MaterialTheme.typography.titleSmall)
+            Text(
+                "Suena al reproducir y mientras grabas, en el mismo lugar de la línea de tiempo. Con la cuenta previa activada, la canción entra justo cuando termina la cuenta. Por defecto no se incluye al exportar.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (backing.bpm > 0.0) {
+                Text("Tempo detectado: ${"%.1f".format(backing.bpm)} BPM", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { onBackingTempo(1.0) }, contentPadding = CompactPadding) { Text("Usar en el metrónomo") }
+                    OutlinedButton(onClick = { onBackingTempo(0.5) }, contentPadding = CompactPadding) { Text("Mitad · ${"%.1f".format(backing.bpm / 2.0)}") }
+                    OutlinedButton(onClick = { onBackingTempo(2.0) }, contentPadding = CompactPadding) { Text("Doble · ${"%.1f".format(backing.bpm * 2.0)}") }
+                }
+                Text(
+                    "Ajusta el metrónomo al tempo de la canción y la acomoda para que sus tiempos caigan en los del metrónomo. Si la canción se grabó sin metrónomo, su tempo puede variar un poco a lo largo de la pieza.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Text("Posición de la canción", style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onShiftBacking(-1) }, contentPadding = CompactPadding) { Text("−1 tiempo") }
+                OutlinedButton(onClick = { onShiftBacking(1) }, contentPadding = CompactPadding) { Text("+1 tiempo") }
+                OutlinedButton(onClick = { onNudge(-10.0) }, contentPadding = CompactPadding) { Text("−10 ms") }
+                OutlinedButton(onClick = { onNudge(10.0) }, contentPadding = CompactPadding) { Text("+10 ms") }
+            }
+            EditPanel(track = track, sampleRate = sampleRate, edit = edit, recordable = false)
+        } else if (drums != null) {
+            TextButton(onClick = onResetMix) { Text("Restablecer volumen, paneo y reverberación") }
+            EditPanel(track = track, sampleRate = sampleRate, edit = edit, recordable = false)
+            val style = Drums.find(drums.style)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Batería", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "${style?.name ?: "Ritmo"} · ${drums.bars} compases · ${drums.bpm.roundToInt()} BPM · desde el compás ${drums.startBar + 1}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                OutlinedButton(onClick = onEditDrums) { Text("Editar") }
+            }
+            if (kotlin.math.abs(drums.bpm - projectBpm) > 0.01f) {
+                Text(
+                    "El metrónomo está a ${projectBpm.roundToInt()} BPM y esta batería a ${drums.bpm.roundToInt()} BPM. Ábrela con «Editar» y elige el tempo del proyecto si quieres que coincidan.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
+        } else {
+            val manualMs = track.manualOffsetFrames * 1000.0 / sampleRate
+            Text("Ajuste manual: ${"%+.1f".format(manualMs)} ms", style = MaterialTheme.typography.labelMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { onNudge(-10.0) }, contentPadding = CompactPadding) { Text("−10 ms") }
+                OutlinedButton(onClick = { onNudge(-1.0) }, contentPadding = CompactPadding) { Text("−1 ms") }
+                OutlinedButton(onClick = { onNudge(1.0) }, contentPadding = CompactPadding) { Text("+1 ms") }
+                OutlinedButton(onClick = { onNudge(10.0) }, contentPadding = CompactPadding) { Text("+10 ms") }
+                TextButton(onClick = onResetMix) { Text("Restablecer") }
+            }
+            Text(
+                "Restablecer devuelve el volumen a 0 dB, el paneo al centro, la reverberación a 25 % y el ajuste manual a 0 ms.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            if (track.manualOffsetFrames != 0L) {
+                TextButton(onClick = onAdoptOffset) { Text("Usar este ajuste en futuras tomas") }
+            }
+            EditPanel(track = track, sampleRate = sampleRate, edit = edit)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Efectos", style = MaterialTheme.typography.titleSmall)
+                    Text(if (preparingOctave) "Preparando el sonido…" else effects, style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(onClick = onEffects) { Text("Abrir") }
+            }
+            SoundPanel(
+                trackId = track.id,
+                settings = track.processing,
+                info = track.processingInfo,
+                processing = processing,
+                onEnabled = onProcessingEnabled,
+                onChange = onProcessingChange,
+                onPreset = onPreset,
+                tone = tone
+            )
         }
-        if (track.manualOffsetFrames != 0L) {
-            TextButton(onClick = onAdoptOffset) { Text("Usar este ajuste en futuras tomas") }
-        }
-        EditPanel(track = track, sampleRate = sampleRate, edit = edit)
-        SoundPanel(
-            trackId = track.id,
-            settings = track.processing,
-            info = track.processingInfo,
-            processing = processing,
-            onEnabled = onProcessingEnabled,
-            onChange = onProcessingChange,
-            onPreset = onPreset,
-            tone = tone
-        )
         TextButton(onClick = onDelete, modifier = Modifier.align(Alignment.End)) { Text("Eliminar pista") }
     }
 }
@@ -725,7 +1000,7 @@ private fun TempoSection(
             }
         }
         Text("Volumen del clic", style = MaterialTheme.typography.labelMedium)
-        Slider(value = project.metronomeGain, onValueChange = onClickGain, valueRange = 0f..1f)
+        StepSlider(value = project.metronomeGain, onValueChange = onClickGain, valueRange = 0f..1f)
     }
 }
 
@@ -872,7 +1147,7 @@ private fun MixSection(project: Project, onType: (Int) -> Unit, onAmount: (Float
             }
         }
         if (project.reverbType != Project.REVERB_OFF) {
-            LabeledSlider("Cantidad", "${(project.reverbAmount * 100).roundToInt()} %", project.reverbAmount, 0f..1.5f, onAmount)
+            LabeledSlider("Cantidad", "${(project.reverbAmount * 100).roundToInt()} %", project.reverbAmount, 0f..1.5f, onValue = onAmount)
             Text(
                 "Cada pista decide cuánto envía con su control de reverberación. Cuarto da cercanía natural, Plate el brillo clásico de guitarra acústica y Sala más amplitud. Al cambiar de tipo, la cantidad vuelve a su valor recomendado: Cuarto 50 %, Plate 40 %, Sala 35 %.",
                 style = MaterialTheme.typography.bodySmall
@@ -883,22 +1158,75 @@ private fun MixSection(project: Project, onType: (Int) -> Unit, onAmount: (Float
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ExportDialog(loopAvailable: Boolean, onDismiss: () -> Unit, onExport: (ExportOptions) -> Unit) {
-    var loopOnly by rememberSaveable { mutableStateOf(false) }
+private fun ExportDialog(project: Project, onDismiss: () -> Unit, onExport: (ExportOptions) -> Unit) {
+    val hasBacking = project.tracks.any { it.backing != null }
+    var includeBacking by rememberSaveable { mutableStateOf(false) }
+    val stemCandidates = project.tracks.filter { includeBacking || it.backing == null }
+    val defaultStems = remember(project.tracks, includeBacking) {
+        val audible = stemCandidates.filter { !it.mute }.map { it.id }
+        (audible.ifEmpty { stemCandidates.map { it.id } }).toIntArray()
+    }
     var wav by rememberSaveable { mutableStateOf(true) }
     var aac by rememberSaveable { mutableStateOf(true) }
     var stems by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf(defaultStems) }
     var target by rememberSaveable { mutableStateOf(-14f) }
+    val chosen = stemCandidates.map { it.id }.filter { it in selected }
+    val loopOnly = project.loopEnabled && project.hasLoop
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Exportar") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())
+            ) {
+                if (loopOnly) {
+                    Text(
+                        "El bucle está activado: se exportará solo ${formatTime(project.loopStart, project.sampleRate)} – ${formatTime(project.loopEnd, project.sampleRate)}. " +
+                            "Desactívalo en la línea de tiempo para exportar la canción completa.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.tertiary
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
                 OptionRow("WAV 24 bits", "Calidad de estudio, sin pérdida", wav) { wav = it }
                 OptionRow("AAC 256 kbps (.m4a)", "Ligero, para compartir y escuchar", aac) { aac = it }
-                OptionRow("Pistas separadas", "Un WAV por pista, alineadas", stems) { stems = it }
-                if (loopAvailable) {
-                    OptionRow("Solo la región del bucle", "Exporta únicamente la parte marcada", loopOnly) { loopOnly = it }
+                if (hasBacking) {
+                    OptionRow("Incluir la música de fondo", "Si está apagado, la canción importada solo sirve de guía y no sale en la exportación", includeBacking) { on ->
+                        includeBacking = on
+                        selected = if (on) (selected.toList() + project.tracks.filter { it.backing != null && !it.mute }.map { it.id }).distinct().toIntArray()
+                        else selected.filter { id -> project.tracks.none { it.id == id && it.backing != null } }.toIntArray()
+                    }
+                }
+                OptionRow("Pistas separadas", "Un WAV por pista, alineadas", stems) { on ->
+                    stems = on
+                    if (on) selected = defaultStems
+                }
+                if (stems) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "${chosen.size} de ${stemCandidates.size} pistas",
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { selected = stemCandidates.map { it.id }.toIntArray() }) { Text("Todas") }
+                        TextButton(onClick = { selected = IntArray(0) }) { Text("Ninguna") }
+                    }
+                    stemCandidates.forEach { track ->
+                        val checked = track.id in selected
+                        val toggle: (Boolean) -> Unit = { on ->
+                            selected = if (on) (selected.toList() + track.id).distinct().toIntArray()
+                            else selected.filter { it != track.id }.toIntArray()
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = checked, onCheckedChange = toggle)
+                            Column(Modifier.weight(1f)) {
+                                Text(track.name, style = MaterialTheme.typography.bodyMedium)
+                                if (track.mute) Text("Silenciada en la mezcla", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
                 Text("Volumen final", style = MaterialTheme.typography.labelLarge)
@@ -911,9 +1239,22 @@ private fun ExportDialog(loopAvailable: Boolean, onDismiss: () -> Unit, onExport
             }
         },
         confirmButton = {
+            val stemList = if (stems) chosen else emptyList()
             TextButton(
-                onClick = { onExport(ExportOptions(wav = wav, aac = aac, stems = stems, targetLufs = target, loopOnly = loopOnly && loopAvailable)) },
-                enabled = wav || aac || stems
+                onClick = {
+                    onExport(
+                        ExportOptions(
+                            wav = wav,
+                            aac = aac,
+                            stems = stemList.isNotEmpty(),
+                            targetLufs = target,
+                            loopOnly = loopOnly,
+                            stemIds = stemList,
+                            includeBacking = includeBacking
+                        )
+                    )
+                },
+                enabled = wav || aac || stemList.isNotEmpty()
             ) { Text("Exportar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
@@ -969,7 +1310,24 @@ private fun SoundPanel(
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text("Reducción de ruido", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-        Switch(checked = settings.noiseReduction, onCheckedChange = { value -> onChange { it.copy(noiseReduction = value) } })
+        Switch(
+            checked = settings.noiseReduction,
+            onCheckedChange = { value ->
+                onChange {
+                    if (value) {
+                        val defaults = ProcessingSettings()
+                        it.copy(
+                            noiseReduction = true,
+                            noiseMode = defaults.noiseMode,
+                            noiseAmountDb = defaults.noiseAmountDb,
+                            noiseSensitivityDb = defaults.noiseSensitivityDb
+                        )
+                    } else {
+                        it.copy(noiseReduction = false)
+                    }
+                }
+            }
+        )
     }
     if (settings.noiseReduction) {
         Text("Tipo de ruido", style = MaterialTheme.typography.labelMedium)
@@ -1004,7 +1362,16 @@ private fun SoundPanel(
         if (settings.highPassHz < 10f) "Apagado" else "%.0f Hz".format(settings.highPassHz),
         settings.highPassHz,
         0f..200f
-    ) { value -> onChange { it.copy(highPassHz = if (value < 10f) 0f else value) } }
+    ) { value ->
+        onChange {
+            val next = when {
+                value >= 10f -> value
+                it.highPassHz < 10f && value > it.highPassHz -> 10f
+                else -> 0f
+            }
+            it.copy(highPassHz = next)
+        }
+    }
 
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
@@ -1141,7 +1508,8 @@ private class EditControls(
     val onAutoTrim: (Boolean, Boolean) -> Unit,
     val punchRange: Pair<Long, Long>?,
     val punchEnabled: Boolean,
-    val onPunch: () -> Unit
+    val onPunch: () -> Unit,
+    val onRetake: () -> Unit
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1220,9 +1588,10 @@ private fun TimelineSection(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EditPanel(track: TrackModel, sampleRate: Int, edit: EditControls) {
+private fun EditPanel(track: TrackModel, sampleRate: Int, edit: EditControls, recordable: Boolean = true) {
     var expanded by rememberSaveable(track.id) { mutableStateOf(false) }
-    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Ocultar recorte y fundidos" else "Recorte y fundidos") }
+    val title = if (recordable) "recorte, fundidos y regrabación" else "recorte y fundidos"
+    TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Ocultar $title" else title.replaceFirstChar { it.uppercase() }) }
     if (!expanded) return
     val range = "${formatTime(track.visibleStart, sampleRate)} – ${formatTime(track.visibleEnd, sampleRate)}"
     Text(
@@ -1250,6 +1619,7 @@ private fun EditPanel(track: TrackModel, sampleRate: Int, edit: EditControls) {
         if (track.trimmed) TextButton(onClick = edit.onClearTrim) { Text("Quitar recorte") }
         TextButton(onClick = edit.onLoopTrack) { Text("Repetir esta pista") }
     }
+    if (recordable) {
     Text("Regrabar una sección", style = MaterialTheme.typography.labelLarge)
     val punch = edit.punchRange
     Text(
@@ -1262,10 +1632,38 @@ private fun EditPanel(track: TrackModel, sampleRate: Int, edit: EditControls) {
         style = MaterialTheme.typography.bodySmall
     )
     OutlinedButton(onClick = edit.onPunch, enabled = punch != null && edit.punchEnabled) { Text("Regrabar sección") }
+    var confirmRetake by rememberSaveable(track.id) { mutableStateOf(false) }
+    Text("Regrabar toda la pista", style = MaterialTheme.typography.labelLarge)
+    Text(
+        "Graba la pista de nuevo desde ${formatTime(track.retakeFrom, sampleRate)}, donde empezó la toma original, con la cuenta previa del proyecto. " +
+            "La toma nueva reemplaza a la anterior y conserva el nombre, volumen, paneo, reverberación, fundidos, limpieza, ecualización y efectos.",
+        style = MaterialTheme.typography.bodySmall
+    )
+    OutlinedButton(onClick = { confirmRetake = true }, enabled = edit.punchEnabled) { Text("Regrabar pista completa") }
+    if (confirmRetake) {
+        AlertDialog(
+            onDismissRequest = { confirmRetake = false },
+            title = { Text("Regrabar «${track.name}»") },
+            text = {
+                Text(
+                    "Mientras grabas, esta pista no se escucha; las demás sí. Presiona «Terminar toma» al acabar. " +
+                        "Si no te convence el resultado, «Deshacer» recupera la toma anterior."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRetake = false
+                    edit.onRetake()
+                }) { Text("Grabar") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRetake = false }) { Text("Cancelar") } }
+        )
+    }
+    }
     val fadeInMs = track.fadeInFrames * 1000f / sampleRate
     val fadeOutMs = track.fadeOutFrames * 1000f / sampleRate
-    LabeledSlider("Fundido de entrada", "%.0f ms".format(fadeInMs), fadeInMs, 0f..3000f) { edit.onFadeIn(snapFade(it)) }
-    LabeledSlider("Fundido de salida", "%.0f ms".format(fadeOutMs), fadeOutMs, 0f..3000f) { edit.onFadeOut(snapFade(it)) }
+    LabeledSlider("Fundido de entrada", "%.0f ms".format(fadeInMs), fadeInMs, 0f..3000f, step = 10f) { edit.onFadeIn(snapFade(it)) }
+    LabeledSlider("Fundido de salida", "%.0f ms".format(fadeOutMs), fadeOutMs, 0f..3000f, step = 10f) { edit.onFadeOut(snapFade(it)) }
 }
 
 private fun snapFade(value: Float): Float = if (value < 10f) 0f else (value / 10f).roundToInt() * 10f
@@ -1291,13 +1689,14 @@ private fun LabeledSlider(
     valueLabel: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
+    step: Float = com.darmix.darmixstudio.ui.components.defaultSliderStep(range),
     onValue: (Float) -> Unit
 ) {
     Row {
         Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
         Text(valueLabel, style = MaterialTheme.typography.labelMedium)
     }
-    Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onValue, valueRange = range)
+    StepSlider(value = value, onValueChange = onValue, valueRange = range, step = step)
 }
 
 @Composable

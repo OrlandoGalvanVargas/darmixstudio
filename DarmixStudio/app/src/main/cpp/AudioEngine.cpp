@@ -4,6 +4,7 @@
 
 #include "Limiter.h"
 #include "Loudness.h"
+#include "Octave.h"
 
 #include <algorithm>
 #include <chrono>
@@ -68,6 +69,12 @@ AudioEngine::AudioEngine()
           mMixRight(kMaxFrames),
           mInputScratch(kMaxFrames),
           mReverbInput(kMaxFrames),
+          mFxDry(kMaxFrames),
+          mFxOctave(kMaxFrames),
+          mFxLeft(kMaxFrames),
+          mFxRight(kMaxFrames),
+          mFxBass(kMaxFrames),
+          mFxSub(kMaxFrames),
           mRing(kRingCapacity) {
     mCurrentSetOwner = std::make_unique<TrackSet>();
     mReverb.prepare(48000);
@@ -379,6 +386,7 @@ bool AudioEngine::addTrack(int32_t id, const std::string &path, int64_t startFra
     track->id = id;
     track->samples = std::move(data.samples);
     track->startFrame.store(startFrame, std::memory_order_release);
+    track->fx.prepare(mSampleRate > 0 ? mSampleRate : data.sampleRate);
 
     std::lock_guard<std::mutex> lock(mControlMutex);
     auto it = mTracks.find(id);
@@ -462,6 +470,265 @@ void AudioEngine::setTrackParams(int32_t id, float gain, float pan, bool mute, b
     t.solo.store(solo, std::memory_order_release);
     t.send.store(std::clamp(send, 0.0f, 1.0f), std::memory_order_release);
     collectGarbageLocked(false);
+}
+
+void AudioEngine::setTrackEffects(int32_t id, const float *values, int32_t count) {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    auto it = mTracks.find(id);
+    if (it == mTracks.end()) return;
+    it->second->fxParams.store(values, count);
+}
+
+bool AudioEngine::prepareOctave(int32_t id) {
+    std::shared_ptr<Track> track;
+    int32_t sampleRate;
+    {
+        std::lock_guard<std::mutex> lock(mControlMutex);
+        auto it = mTracks.find(id);
+        if (it == mTracks.end()) return false;
+        track = it->second;
+        sampleRate = mSampleRate;
+        if (track->octave.load(std::memory_order_acquire) != nullptr) return true;
+    }
+    std::vector<float> shifted = octaveUp(track->samples, sampleRate);
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (track->octave.load(std::memory_order_acquire) != nullptr) return true;
+    if (shifted.size() != track->samples.size()) return false;
+    track->octaveOwner = std::move(shifted);
+    track->octave.store(track->octaveOwner.data(), std::memory_order_release);
+    return true;
+}
+
+bool AudioEngine::prepareBass(int32_t id) {
+    std::shared_ptr<Track> track;
+    int32_t sampleRate;
+    {
+        std::lock_guard<std::mutex> lock(mControlMutex);
+        auto it = mTracks.find(id);
+        if (it == mTracks.end()) return false;
+        track = it->second;
+        sampleRate = mSampleRate;
+        if (track->bassShift.load(std::memory_order_acquire) != nullptr) return true;
+    }
+    BassSource source = renderBassSource(track->samples, sampleRate);
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (track->bassShift.load(std::memory_order_acquire) != nullptr) return true;
+    if (source.shifted.size() != track->samples.size() || source.sub.size() != track->samples.size()) return false;
+    track->bassShiftOwner = std::move(source.shifted);
+    track->bassSubOwner = std::move(source.sub);
+    track->bassSub.store(track->bassSubOwner.data(), std::memory_order_release);
+    track->bassShift.store(track->bassShiftOwner.data(), std::memory_order_release);
+    return true;
+}
+
+bool AudioEngine::hasBass(int32_t id) {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    auto it = mTracks.find(id);
+    return it != mTracks.end() && it->second->bassShift.load(std::memory_order_acquire) != nullptr;
+}
+
+namespace {
+
+InstrumentRender voiceKey(const FxSettings &settings) {
+    InstrumentRender key;
+    key.type = std::clamp(settings.asInt(kFxVoiceType), 0, kInstrumentCount - 1);
+    key.octave = std::clamp(static_cast<int32_t>(std::lround(settings.at(kFxVoiceOctave))), -2, 2);
+    key.sensitivity = static_cast<int32_t>(std::lround(std::clamp(settings.at(kFxVoiceSensitivity), 0.0f, 1.0f) * 20.0f));
+    key.dynamics = static_cast<int32_t>(std::lround(std::clamp(settings.at(kFxVoiceDynamics), 0.0f, 1.0f) * 20.0f));
+    key.tune = static_cast<int32_t>(std::lround(std::clamp(settings.at(kFxVoiceTune), -100.0f, 100.0f)));
+    return key;
+}
+
+double gatedPower(const float *a, const float *b, size_t length, int32_t sampleRate) {
+    const size_t block = static_cast<size_t>(std::max(1, sampleRate / 10));
+    std::vector<double> powers;
+    for (size_t start = 0; start + block <= length; start += block) {
+        double sum = 0.0;
+        for (size_t i = start; i < start + block; ++i) {
+            const double x = b != nullptr ? 0.5 * (static_cast<double>(a[i]) + b[i]) : a[i];
+            sum += x * x;
+        }
+        powers.push_back(sum / static_cast<double>(block));
+    }
+    if (powers.empty()) return 0.0;
+    const double peak = *std::max_element(powers.begin(), powers.end());
+    if (peak <= 1e-12) return 0.0;
+    double sum = 0.0;
+    size_t count = 0;
+    for (double p : powers) {
+        if (p > peak * 1e-4) {
+            sum += p;
+            ++count;
+        }
+    }
+    return count > 0 ? sum / static_cast<double>(count) : 0.0;
+}
+
+}
+
+bool AudioEngine::prepareVoice(int32_t id) {
+    std::shared_ptr<Track> track;
+    int32_t sampleRate;
+    {
+        std::lock_guard<std::mutex> lock(mControlMutex);
+        auto it = mTracks.find(id);
+        if (it == mTracks.end()) return false;
+        track = it->second;
+        sampleRate = mSampleRate;
+    }
+    std::lock_guard<std::mutex> work(track->voiceMutex);
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const FxSettings settings = track->fxParams.load();
+        if (settings.at(kFxVoiceMode) <= 0.5f) return true;
+        const InstrumentRender key = voiceKey(settings);
+        {
+            const VoiceAudio *current = track->voice.load(std::memory_order_acquire);
+            if (current != nullptr && current->key == key) return true;
+        }
+        if (!track->notes) {
+            track->voiceProgress.store(0.0f, std::memory_order_relaxed);
+            auto activations = std::make_shared<NoteActivations>(transcribeNotes(track->samples, sampleRate, &track->voiceProgress));
+            track->notes = activations;
+        }
+        track->voiceProgress.store(1.0f, std::memory_order_relaxed);
+        const InstrumentSpec &spec = instrumentSpec(key.type);
+        std::vector<NoteEvent> events = extractNotes(*track->notes, static_cast<float>(key.sensitivity) / 20.0f);
+        std::vector<NoteEvent> arranged = arrangeNotes(events, spec, key.octave);
+        auto audio = std::make_shared<VoiceAudio>();
+        audio->key = key;
+        if (!SoundBank::shared().render(arranged, spec, static_cast<float>(key.dynamics) / 20.0f, static_cast<float>(key.tune), sampleRate,
+                                        track->samples.size(), audio->left, audio->right)) {
+            return false;
+        }
+        const double guitar = gatedPower(track->samples.data(), nullptr, track->samples.size(), sampleRate);
+        const double voice = gatedPower(audio->left.data(), audio->right.data(), audio->left.size(), sampleRate);
+        float gain = 1.0f;
+        if (guitar > 0.0 && voice > 0.0) gain = static_cast<float>(std::clamp(std::sqrt(guitar / voice), 0.05, 20.0));
+        float peak = 0.0f;
+        for (size_t i = 0; i < audio->left.size(); ++i) {
+            audio->left[i] *= gain;
+            audio->right[i] *= gain;
+            peak = std::max(peak, std::max(std::fabs(audio->left[i]), std::fabs(audio->right[i])));
+        }
+        if (peak > 0.98f) {
+            const float k = 0.98f / peak;
+            for (size_t i = 0; i < audio->left.size(); ++i) {
+                audio->left[i] *= k;
+                audio->right[i] *= k;
+            }
+        }
+        std::lock_guard<std::mutex> lock(mControlMutex);
+        if (track->voiceOwner) {
+            Retired r;
+            r.epoch = mCallbackEpoch.load(std::memory_order_acquire);
+            r.voice = std::move(track->voiceOwner);
+            mRetired.push_back(std::move(r));
+        }
+        track->voiceOwner = std::move(audio);
+        track->voice.store(track->voiceOwner.get(), std::memory_order_release);
+        collectGarbageLocked(false);
+    }
+    return hasVoice(id);
+}
+
+namespace {
+
+VocalTuning vocalTuningOf(const FxSettings &settings) {
+    VocalTuning t;
+    t.key = std::clamp(settings.asInt(kFxVocalKey) - 1, -1, 11);
+    t.scale = std::clamp(settings.asInt(kFxVocalScale), 0, 2);
+    t.amount = std::round(std::clamp(settings.at(kFxVocalAmount), 0.0f, 1.0f) * 50.0f) / 50.0f;
+    t.speedMs = std::round(std::clamp(settings.at(kFxVocalSpeed), 0.0f, 400.0f));
+    return t;
+}
+
+}
+
+bool AudioEngine::prepareVocal(int32_t id) {
+    std::shared_ptr<Track> track;
+    int32_t sampleRate;
+    {
+        std::lock_guard<std::mutex> lock(mControlMutex);
+        auto it = mTracks.find(id);
+        if (it == mTracks.end()) return false;
+        track = it->second;
+        sampleRate = mSampleRate;
+    }
+    std::lock_guard<std::mutex> work(track->vocalMutex);
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        const FxSettings settings = track->fxParams.load();
+        if (settings.at(kFxVocalMode) <= 0.5f || settings.at(kFxVocalTune) <= 0.5f) return true;
+        const VocalTuning tuning = vocalTuningOf(settings);
+        if (track->vocal.load(std::memory_order_acquire) != nullptr && track->vocalTuning == tuning) return true;
+        if (!track->vocalAnalysis) {
+            track->vocalAnalysis = std::make_shared<VocalAnalysis>(analyzeVocal(track->samples, sampleRate));
+            track->vocalKey.store(track->vocalAnalysis->key, std::memory_order_release);
+            track->vocalScale.store(track->vocalAnalysis->scale, std::memory_order_release);
+        }
+        auto audio = std::make_shared<VoiceAudio>();
+        audio->left = tuneVocal(track->samples, sampleRate, *track->vocalAnalysis, tuning);
+        if (audio->left.size() != track->samples.size()) return false;
+        std::lock_guard<std::mutex> lock(mControlMutex);
+        if (track->vocalOwner) {
+            Retired r;
+            r.epoch = mCallbackEpoch.load(std::memory_order_acquire);
+            r.voice = std::move(track->vocalOwner);
+            mRetired.push_back(std::move(r));
+        }
+        track->vocalOwner = std::move(audio);
+        track->vocalTuning = tuning;
+        track->vocal.store(track->vocalOwner.get(), std::memory_order_release);
+        collectGarbageLocked(false);
+    }
+    return hasVocal(id);
+}
+
+bool AudioEngine::hasVocal(int32_t id) {
+    std::shared_ptr<Track> track;
+    {
+        std::lock_guard<std::mutex> lock(mControlMutex);
+        auto it = mTracks.find(id);
+        if (it == mTracks.end()) return false;
+        track = it->second;
+    }
+    const FxSettings settings = track->fxParams.load();
+    if (settings.at(kFxVocalMode) <= 0.5f || settings.at(kFxVocalTune) <= 0.5f) return true;
+    std::lock_guard<std::mutex> work(track->vocalMutex);
+    return track->vocal.load(std::memory_order_acquire) != nullptr && track->vocalTuning == vocalTuningOf(settings);
+}
+
+std::vector<int32_t> AudioEngine::vocalInfo(int32_t id) {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    auto it = mTracks.find(id);
+    if (it == mTracks.end()) return {-1, -1};
+    return {it->second->vocalKey.load(std::memory_order_acquire), it->second->vocalScale.load(std::memory_order_acquire)};
+}
+
+bool AudioEngine::hasVoice(int32_t id) {
+    std::shared_ptr<Track> track;
+    {
+        std::lock_guard<std::mutex> lock(mControlMutex);
+        auto it = mTracks.find(id);
+        if (it == mTracks.end()) return false;
+        track = it->second;
+    }
+    const FxSettings settings = track->fxParams.load();
+    if (settings.at(kFxVoiceMode) <= 0.5f) return true;
+    const VoiceAudio *current = track->voice.load(std::memory_order_acquire);
+    return current != nullptr && current->key == voiceKey(settings);
+}
+
+float AudioEngine::voiceProgress(int32_t id) {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    auto it = mTracks.find(id);
+    if (it == mTracks.end()) return 0.0f;
+    return it->second->voiceProgress.load(std::memory_order_relaxed);
+}
+
+bool AudioEngine::hasOctave(int32_t id) {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    auto it = mTracks.find(id);
+    return it != mTracks.end() && it->second->octave.load(std::memory_order_acquire) != nullptr;
 }
 
 void AudioEngine::setTrackStart(int32_t id, int64_t startFrame) {
@@ -610,6 +877,7 @@ oboe::DataCallbackResult AudioEngine::renderOutput(float *out, int32_t numFrames
     if (mTuner) mTuner->tune();
 
     const int32_t command = mCommand.exchange(kCmdNone, std::memory_order_acq_rel);
+    bool resetEffects = command == kCmdPlay || command == kCmdRecord;
     if (command == kCmdPlay || command == kCmdRecord) {
         const int64_t frame = mCommandFrame.load(std::memory_order_relaxed);
         mPosition.store(frame, std::memory_order_release);
@@ -658,6 +926,13 @@ oboe::DataCallbackResult AudioEngine::renderOutput(float *out, int32_t numFrames
             for (Track *t : set->tracks) anySolo = anySolo || t->solo.load(std::memory_order_relaxed);
 
             for (Track *t : set->tracks) {
+                TrackFx &fx = t->fx;
+                const uint32_t fxVersion = t->fxParams.version();
+                if (fxVersion != fx.appliedVersion) {
+                    fx.configure(t->fxParams.load());
+                    fx.appliedVersion = fxVersion;
+                }
+                if (resetEffects && fx.active()) fx.reset();
                 const bool audible = !t->mute.load(std::memory_order_relaxed) &&
                                      (!anySolo || t->solo.load(std::memory_order_relaxed));
                 float targetLeft = 0.0f;
@@ -685,9 +960,48 @@ oboe::DataCallbackResult AudioEngine::renderOutput(float *out, int32_t numFrames
                 const TrackWindow window = TrackWindow::of(*t);
                 const int64_t a = std::max(pos, start + window.begin);
                 const int64_t b = std::min(pos + frames, start + window.end);
-                if (a >= b) continue;
                 const float *src = t->samples.data();
-                const bool envelope = window.needsEnvelope(a - start, b - start);
+                const bool envelope = a < b && window.needsEnvelope(a - start, b - start);
+
+                if (fx.active()) {
+                    const float *octaveSrc = fx.needsOctave() ? t->octave.load(std::memory_order_acquire) : nullptr;
+                    const float *bassSrc = nullptr;
+                    const float *subSrc = nullptr;
+                    t->layers(fx, bassSrc, subSrc);
+                    float *dry = mFxDry.data();
+                    float *oct = mFxOctave.data();
+                    float *bassBuf = mFxBass.data();
+                    float *subBuf = mFxSub.data();
+                    std::fill(dry, dry + frames, 0.0f);
+                    if (octaveSrc != nullptr) std::fill(oct, oct + frames, 0.0f);
+                    if (bassSrc != nullptr) std::fill(bassBuf, bassBuf + frames, 0.0f);
+                    if (subSrc != nullptr) std::fill(subBuf, subBuf + frames, 0.0f);
+                    const int64_t lead = fx.latency();
+                    const int64_t fa = std::max(pos + lead, start + window.begin);
+                    const int64_t fb = std::min(pos + lead + frames, start + window.end);
+                    const bool fxEnvelope = fa < fb && window.needsEnvelope(fa - start, fb - start);
+                    for (int64_t f = fa; f < fb; ++f) {
+                        const int32_t i = static_cast<int32_t>(f - pos - lead);
+                        const float g = fxEnvelope ? window.gainAt(f - start) : 1.0f;
+                        dry[i] = src[f - start] * g;
+                        if (octaveSrc != nullptr) oct[i] = octaveSrc[f - start] * g;
+                        if (bassSrc != nullptr) bassBuf[i] = bassSrc[f - start] * g;
+                        if (subSrc != nullptr) subBuf[i] = subSrc[f - start] * g;
+                    }
+                    float *fl = mFxLeft.data();
+                    float *fr = mFxRight.data();
+                    fx.process(dry, octaveSrc != nullptr ? oct : nullptr, bassSrc != nullptr ? bassBuf : nullptr,
+                               subSrc != nullptr ? subBuf : nullptr, fl, fr, frames);
+                    for (int32_t i = 0; i < frames; ++i) {
+                        const float k = static_cast<float>(i + 1);
+                        left[i] += fl[i] * (startLeft + stepLeft * k);
+                        right[i] += fr[i] * (startRight + stepRight * k);
+                        reverbIn[i] += 0.5f * (fl[i] + fr[i]) * (startSend + stepSend * k);
+                    }
+                    continue;
+                }
+
+                if (a >= b) continue;
                 for (int64_t f = a; f < b; ++f) {
                     const int32_t i = static_cast<int32_t>(f - pos);
                     const float s = envelope ? src[f - start] * window.gainAt(f - start) : src[f - start];
@@ -698,6 +1012,7 @@ oboe::DataCallbackResult AudioEngine::renderOutput(float *out, int32_t numFrames
                 }
             }
 
+            resetEffects = false;
             renderMetronome(left, right, pos, frames);
             mPosition.store(pos + frames, std::memory_order_release);
         }
@@ -897,13 +1212,18 @@ std::vector<double> AudioEngine::latencyInfo() {
 ExportResult AudioEngine::exportMix(const ExportRequest &request) {
     ExportResult result;
     std::vector<std::shared_ptr<Track>> tracks;
+    std::vector<std::shared_ptr<VoiceAudio>> voices;
     int32_t sampleRate;
     int32_t reverbType;
     float reverbReturn;
     float master;
     {
         std::lock_guard<std::mutex> lock(mControlMutex);
-        for (auto &entry : mTracks) tracks.push_back(entry.second);
+        for (auto &entry : mTracks) {
+            tracks.push_back(entry.second);
+            if (entry.second->voiceOwner) voices.push_back(entry.second->voiceOwner);
+            if (entry.second->vocalOwner) voices.push_back(entry.second->vocalOwner);
+        }
         sampleRate = mSampleRate;
         reverbType = mReverbType.load(std::memory_order_acquire);
         reverbReturn = mReverbReturn.load(std::memory_order_acquire);
@@ -922,17 +1242,74 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
         float right;
         float send;
         int64_t startFrame;
+        std::unique_ptr<TrackFx> fx;
+        const float *octave;
+        const float *bassShift;
+        const float *bassSub;
     };
+    const int32_t block = 4096;
+    std::vector<float> fxDry(block);
+    std::vector<float> fxOctave(block);
+    std::vector<float> fxLeft(block);
+    std::vector<float> fxRight(block);
+    std::vector<float> fxBass(block);
+    std::vector<float> fxSub(block);
+
+    auto makeFx = [&](const Track &t) -> std::unique_ptr<TrackFx> {
+        const FxSettings settings = t.fxParams.load();
+        if (!settings.active()) return nullptr;
+        auto fx = std::make_unique<TrackFx>();
+        fx->prepare(sampleRate);
+        fx->configure(settings);
+        fx->reset();
+        return fx;
+    };
+
+    auto renderFx = [&](TrackFx &fx, const Track &t, const float *octave, const float *bassShift, const float *bassSub,
+                        int64_t trackStart, int64_t outPos, int32_t frames) {
+        const TrackWindow window = TrackWindow::of(t);
+        const int64_t pos = outPos + fx.latency();
+        const int64_t a = std::max(pos, trackStart + window.begin);
+        const int64_t b = std::min(pos + frames, trackStart + window.end);
+        std::fill(fxDry.begin(), fxDry.begin() + frames, 0.0f);
+        if (octave != nullptr) std::fill(fxOctave.begin(), fxOctave.begin() + frames, 0.0f);
+        if (bassShift != nullptr) std::fill(fxBass.begin(), fxBass.begin() + frames, 0.0f);
+        if (bassSub != nullptr) std::fill(fxSub.begin(), fxSub.begin() + frames, 0.0f);
+        for (int64_t f = a; f < b; ++f) {
+            const auto i = static_cast<size_t>(f - pos);
+            const int64_t index = f - trackStart;
+            const float g = window.gainAt(index);
+            fxDry[i] = t.samples[static_cast<size_t>(index)] * g;
+            if (octave != nullptr) fxOctave[i] = octave[index] * g;
+            if (bassShift != nullptr) fxBass[i] = bassShift[index] * g;
+            if (bassSub != nullptr) fxSub[i] = bassSub[index] * g;
+        }
+        fx.process(fxDry.data(), octave != nullptr ? fxOctave.data() : nullptr, bassShift != nullptr ? fxBass.data() : nullptr,
+                   bassSub != nullptr ? fxSub.data() : nullptr, fxLeft.data(), fxRight.data(), frames);
+    };
+
+    auto preroll = [&](TrackFx &fx, const Track &t, const float *octave, const float *bassShift, const float *bassSub, int64_t trackStart) {
+        const int64_t span = static_cast<int64_t>(3.0 * sampleRate);
+        for (int64_t p = start - span; p < start; p += block) {
+            const int32_t frames = static_cast<int32_t>(std::min<int64_t>(block, start - p));
+            renderFx(fx, t, octave, bassShift, bassSub, trackStart, p, frames);
+        }
+    };
+
     std::vector<Mix> mixes;
     for (auto &t : tracks) {
         const bool audible = !t->mute.load(std::memory_order_relaxed) && (!anySolo || t->solo.load(std::memory_order_relaxed));
         if (!audible) continue;
         const float g = t->gain.load(std::memory_order_relaxed);
         const double angle = (static_cast<double>(t->pan.load(std::memory_order_relaxed)) + 1.0) * kPi / 4.0;
-        mixes.push_back({t.get(), g * static_cast<float>(std::cos(angle) * std::sqrt(2.0)),
-                         g * static_cast<float>(std::sin(angle) * std::sqrt(2.0)),
-                         g * t->send.load(std::memory_order_relaxed),
-                         t->startFrame.load(std::memory_order_relaxed)});
+        Mix m{t.get(), g * static_cast<float>(std::cos(angle) * std::sqrt(2.0)),
+              g * static_cast<float>(std::sin(angle) * std::sqrt(2.0)),
+              g * t->send.load(std::memory_order_relaxed),
+              t->startFrame.load(std::memory_order_relaxed), makeFx(*t), nullptr, nullptr, nullptr};
+        if (m.fx && m.fx->needsOctave()) m.octave = t->octave.load(std::memory_order_acquire);
+        if (m.fx) t->layers(*m.fx, m.bassShift, m.bassSub);
+        if (m.fx) preroll(*m.fx, *t, m.octave, m.bassShift, m.bassSub, m.startFrame);
+        mixes.push_back(std::move(m));
     }
 
     const std::string tempPath = request.mixPath + ".raw";
@@ -945,7 +1322,6 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
     LoudnessMeter before;
     before.prepare(sampleRate);
 
-    const int32_t block = 4096;
     std::vector<float> left(block);
     std::vector<float> right(block);
     std::vector<float> send(block);
@@ -960,7 +1336,17 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
         std::fill(right.begin(), right.begin() + frames, 0.0f);
         std::fill(send.begin(), send.begin() + frames, 0.0f);
         const int64_t pos = start + offset;
-        for (const Mix &m : mixes) {
+        for (Mix &m : mixes) {
+            if (m.fx) {
+                renderFx(*m.fx, *m.track, m.octave, m.bassShift, m.bassSub, m.startFrame, pos, frames);
+                for (int32_t i = 0; i < frames; ++i) {
+                    const auto k = static_cast<size_t>(i);
+                    left[k] += fxLeft[k] * m.left;
+                    right[k] += fxRight[k] * m.right;
+                    send[k] += 0.5f * (fxLeft[k] + fxRight[k]) * m.send;
+                }
+                continue;
+            }
             const TrackWindow window = TrackWindow::of(*m.track);
             const int64_t a = std::max(pos, m.startFrame + window.begin);
             const int64_t b = std::min(pos + frames, m.startFrame + window.end);
@@ -1074,13 +1460,33 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
             if (t->id == request.stemIds[s]) track = t.get();
         }
         if (track == nullptr) continue;
+        const float g = track->gain.load(std::memory_order_relaxed);
+        const int64_t trackStart = track->startFrame.load(std::memory_order_relaxed);
+        std::unique_ptr<TrackFx> stemFx = makeFx(*track);
         WavWriter stem;
-        if (!stem.open(request.stemPaths[s], sampleRate, 1, WavFormat::Pcm24)) {
+        if (!stem.open(request.stemPaths[s], sampleRate, stemFx ? 2 : 1, WavFormat::Pcm24)) {
             stemsOk = false;
             continue;
         }
-        const float g = track->gain.load(std::memory_order_relaxed);
-        const int64_t trackStart = track->startFrame.load(std::memory_order_relaxed);
+        if (stemFx) {
+            const float *octave = stemFx->needsOctave() ? track->octave.load(std::memory_order_acquire) : nullptr;
+            const float *bassShift = nullptr;
+            const float *bassSub = nullptr;
+            track->layers(*stemFx, bassShift, bassSub);
+            preroll(*stemFx, *track, octave, bassShift, bassSub, trackStart);
+            std::vector<float> stereo(static_cast<size_t>(block) * 2);
+            for (int64_t offset = 0; offset < total; offset += block) {
+                const int32_t frames = static_cast<int32_t>(std::min<int64_t>(block, total - offset));
+                renderFx(*stemFx, *track, octave, bassShift, bassSub, trackStart, start + offset, frames);
+                for (int32_t i = 0; i < frames; ++i) {
+                    stereo[static_cast<size_t>(i) * 2] = fxLeft[static_cast<size_t>(i)] * g;
+                    stereo[static_cast<size_t>(i) * 2 + 1] = fxRight[static_cast<size_t>(i)] * g;
+                }
+                stem.write(stereo.data(), static_cast<size_t>(frames));
+            }
+            stemsOk = stem.close() && stemsOk;
+            continue;
+        }
         const TrackWindow window = TrackWindow::of(*track);
         std::vector<float> buffer(static_cast<size_t>(block));
         for (int64_t offset = 0; offset < total; offset += block) {

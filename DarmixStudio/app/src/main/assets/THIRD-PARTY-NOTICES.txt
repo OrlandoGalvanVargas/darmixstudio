@@ -1,0 +1,26 @@
+DarmixStudio incluye componentes de terceros distribuidos bajo las siguientes licencias.
+
+FluidSynth 2.5.3
+Copyright (C) 2003-2025 Peter Hanappe, Tom Moebert y colaboradores.
+Licencia: GNU Lesser General Public License, versión 2.1 o posterior.
+Se distribuye como biblioteca dinámica independiente (libfluidsynth.so); el código fuente compilado está en app/src/main/cpp/third_party/fluidsynth del repositorio.
+Código fuente: https://github.com/FluidSynth/fluidsynth
+
+GeneralUser GS
+Copyright (C) S. Christian Collins.
+Licencia: ver GeneralUser-GS-LICENSE.txt incluido en esta aplicación.
+
+Basic Pitch
+Copyright 2022 Spotify AB.
+Licencia: Apache License, versión 2.0. https://www.apache.org/licenses/LICENSE-2.0
+El modelo se ejecuta convertido a un formato propio de la aplicación.
+Código fuente: https://github.com/spotify/basic-pitch
+
+Oboe
+Copyright 2016 The Android Open Source Project.
+Licencia: Apache License, versión 2.0. https://www.apache.org/licenses/LICENSE-2.0
+Código fuente: https://github.com/google/oboe
+
+AndroidX, Jetpack Compose, Kotlin y kotlinx
+Copyright The Android Open Source Project y JetBrains s.r.o.
+Licencia: Apache License, versión 2.0. https://www.apache.org/licenses/LICENSE-2.0

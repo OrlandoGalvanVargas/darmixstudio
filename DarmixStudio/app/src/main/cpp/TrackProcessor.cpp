@@ -1,6 +1,7 @@
 #include "TrackProcessor.h"
 
 #include <algorithm>
+#include <deque>
 #include <cmath>
 #include <complex>
 
@@ -472,6 +473,75 @@ bool noiseChanges(const std::vector<float> &x, const ProcessingParams &p) {
 
 }
 
+static void suppressCrackle(std::vector<float> &x, int32_t sampleRate) {
+    const size_t n = x.size();
+    if (n < 64) return;
+    const double sr = sampleRate;
+    Biquad lp1;
+    Biquad lp2;
+    Biquad hp1;
+    Biquad hp2;
+    Biquad bandHp;
+    Biquad bandLp;
+    lp1.set(BiquadDesign::lowPass(sr, 7000.0, 0.7071));
+    lp2.set(BiquadDesign::lowPass(sr, 7000.0, 0.7071));
+    hp1.set(BiquadDesign::highPass(sr, 7000.0, 0.7071));
+    hp2.set(BiquadDesign::highPass(sr, 7000.0, 0.7071));
+    bandHp.set(BiquadDesign::highPass(sr, 2000.0, 0.7071));
+    bandLp.set(BiquadDesign::lowPass(sr, 6000.0, 0.7071));
+    std::vector<float> low(n);
+    std::vector<float> high(n);
+    std::vector<float> gain(n);
+    const double k = 1.0 - std::exp(-1.0 / (0.001 * sr));
+    double eh = 0.0;
+    double em = 0.0;
+    const double floorPower = 1e-9;
+    const double limit = std::pow(10.0, 0.0 / 10.0);
+    bool any = false;
+    for (size_t i = 0; i < n; ++i) {
+        const float v = x[i];
+        low[i] = lp2.process(lp1.process(v));
+        high[i] = hp2.process(hp1.process(v));
+        const float mid = bandLp.process(bandHp.process(v));
+        eh += (static_cast<double>(high[i]) * high[i] - eh) * k;
+        em += (static_cast<double>(mid) * mid - em) * k;
+        const double ratio = (eh + floorPower) / (em + floorPower);
+        double g = 1.0;
+        if (ratio > limit && eh > 1e-7) g = std::sqrt(limit / ratio);
+        gain[i] = static_cast<float>(g);
+        any = any || g < 0.999;
+    }
+    if (!any) return;
+    const size_t hold = static_cast<size_t>(0.0015 * sr);
+    std::vector<float> held(n);
+    std::deque<size_t> window;
+    for (size_t i = 0; i < n + hold; ++i) {
+        if (i < n) {
+            while (!window.empty() && gain[window.back()] >= gain[i]) window.pop_back();
+            window.push_back(i);
+        }
+        if (i >= hold) {
+            const size_t center = i - hold;
+            while (!window.empty() && window.front() + 2 * hold < i) window.pop_front();
+            if (center < n) held[center] = gain[window.front()];
+        }
+    }
+    const float release = static_cast<float>(1.0 - std::exp(-1.0 / (0.012 * sr)));
+    float state = 1.0f;
+    for (size_t i = 0; i < n; ++i) {
+        const float target = held[i];
+        state = target < state ? target : state + (target - state) * release;
+        held[i] = state;
+    }
+    state = 1.0f;
+    for (size_t i = n; i-- > 0;) {
+        const float target = held[i];
+        state = target < state ? target : state + (target - state) * release * 4.0f;
+        held[i] = std::min(held[i], state);
+    }
+    for (size_t i = 0; i < n; ++i) x[i] = low[i] + high[i] * held[i];
+}
+
 ProcessingStats processTrack(const std::vector<float> &input, std::vector<float> &output, const ProcessingParams &params) {
     ProcessingStats stats;
     output = input;
@@ -479,6 +549,7 @@ ProcessingStats processTrack(const std::vector<float> &input, std::vector<float>
     stats.noiseBeforeDb = quietFloorDb(input, params.sampleRate);
 
     applyHighPass(output, params.sampleRate, params.highPassHz);
+    suppressCrackle(output, params.sampleRate);
     if (params.noiseReduction && params.noiseAmountDb > 0.1f) {
         ProcessingParams effective = params;
         if (params.estimator < 0) {

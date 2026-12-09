@@ -15,6 +15,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "Effects.h"
+#include "Instrument.h"
+#include "Vocal.h"
 #include "Pitch.h"
 #include "Reverb.h"
 #include "SpscRing.h"
@@ -26,6 +29,12 @@ struct EngineConfig {
     int32_t outputDeviceId = 0;
     int32_t inputPreset = 9;
     bool exclusive = true;
+};
+
+struct VoiceAudio {
+    InstrumentRender key;
+    std::vector<float> left;
+    std::vector<float> right;
 };
 
 struct Track {
@@ -44,6 +53,44 @@ struct Track {
     float currentLeft = 0.0f;
     float currentRight = 0.0f;
     float currentSend = 0.0f;
+    FxParams fxParams;
+    TrackFx fx;
+    std::vector<float> octaveOwner;
+    std::atomic<const float *> octave{nullptr};
+    std::vector<float> bassShiftOwner;
+    std::vector<float> bassSubOwner;
+    std::atomic<const float *> bassShift{nullptr};
+    std::atomic<const float *> bassSub{nullptr};
+    std::mutex voiceMutex;
+    std::shared_ptr<NoteActivations> notes;
+    std::shared_ptr<VoiceAudio> voiceOwner;
+    std::atomic<const VoiceAudio *> voice{nullptr};
+    std::atomic<float> voiceProgress{0.0f};
+    std::mutex vocalMutex;
+    std::shared_ptr<VocalAnalysis> vocalAnalysis;
+    std::shared_ptr<VoiceAudio> vocalOwner;
+    std::atomic<const VoiceAudio *> vocal{nullptr};
+    VocalTuning vocalTuning;
+    std::atomic<int32_t> vocalKey{-1};
+    std::atomic<int32_t> vocalScale{-1};
+
+    void layers(const TrackFx &fx, const float *&a, const float *&b) const {
+        a = nullptr;
+        b = nullptr;
+        if (fx.needsBass()) {
+            a = bassShift.load(std::memory_order_acquire);
+            b = a != nullptr ? bassSub.load(std::memory_order_acquire) : nullptr;
+        } else if (fx.needsVocal()) {
+            const VoiceAudio *v = vocal.load(std::memory_order_acquire);
+            if (v != nullptr) a = v->left.data();
+        } else if (fx.needsVoice()) {
+            const VoiceAudio *v = voice.load(std::memory_order_acquire);
+            if (v != nullptr) {
+                a = v->left.data();
+                b = v->right.data();
+            }
+        }
+    }
 };
 
 struct TrackWindow {
@@ -167,6 +214,17 @@ public:
     void setTrackStart(int32_t id, int64_t startFrame);
     void setTrackEdit(int32_t id, int64_t trimStart, int64_t trimEnd, int64_t fadeIn, int64_t fadeOut);
     void setLoop(bool enabled, int64_t start, int64_t end);
+    void setTrackEffects(int32_t id, const float *values, int32_t count);
+    bool prepareOctave(int32_t id);
+    bool hasOctave(int32_t id);
+    bool prepareBass(int32_t id);
+    bool hasBass(int32_t id);
+    bool prepareVoice(int32_t id);
+    bool hasVoice(int32_t id);
+    float voiceProgress(int32_t id);
+    bool prepareVocal(int32_t id);
+    bool hasVocal(int32_t id);
+    std::vector<int32_t> vocalInfo(int32_t id);
     PitchReading tunerReading();
     void setReferenceTone(bool enabled, float frequency);
     std::vector<float> trackPeaks(int32_t id, int32_t buckets);
@@ -207,6 +265,7 @@ private:
         uint64_t epoch = 0;
         std::unique_ptr<TrackSet> set;
         std::shared_ptr<Track> track;
+        std::shared_ptr<VoiceAudio> voice;
     };
 
     int32_t openLocked();
@@ -291,6 +350,12 @@ private:
     std::vector<float> mMixRight;
     std::vector<float> mInputScratch;
     std::vector<float> mReverbInput;
+    std::vector<float> mFxDry;
+    std::vector<float> mFxOctave;
+    std::vector<float> mFxLeft;
+    std::vector<float> mFxRight;
+    std::vector<float> mFxBass;
+    std::vector<float> mFxSub;
     StereoReverb mReverb;
     std::atomic<int32_t> mReverbType{kReverbRoom};
     std::atomic<float> mReverbReturn{0.0f};

@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import com.darmix.darmixstudio.data.CalibrationStore
 import com.darmix.darmixstudio.data.Project
+import com.darmix.darmixstudio.data.TrackEffects
 import com.darmix.darmixstudio.data.TrackModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -250,7 +251,11 @@ class StudioEngine(context: Context, private val calibration: CalibrationStore) 
         refreshStatus()
     }
 
+    @Volatile
+    private var tempo: Float = 90f
+
     fun loadProject(project: Project, takesDir: File) {
+        tempo = project.bpm
         NativeEngine.clearTracks()
         project.tracks.forEach { loadTrack(it, takesDir) }
         applyMetronome(project)
@@ -271,6 +276,11 @@ class StudioEngine(context: Context, private val calibration: CalibrationStore) 
         NativeEngine.setTrackParams(track.id, track.linearGain, track.pan, track.mute, track.solo, track.send)
         NativeEngine.setTrackStart(track.id, track.startFrame)
         NativeEngine.setTrackEdit(track.id, track.clipStart, track.clipEnd, track.fadeInFrames, track.fadeOutFrames)
+        applyEffects(track)
+    }
+
+    fun applyEffects(track: TrackModel) {
+        NativeEngine.setTrackEffects(track.id, track.effects.toNative(tempo))
     }
 
     fun applyLoop(project: Project) {
@@ -287,5 +297,9 @@ class StudioEngine(context: Context, private val calibration: CalibrationStore) 
 
     fun applyMetronome(project: Project) {
         NativeEngine.setMetronome(project.metronomeOn, project.bpm, project.beatsPerBar, project.metronomeGain)
+        if (project.bpm != tempo) {
+            tempo = project.bpm
+            project.tracks.filter { it.effects.active && it.effects.delay != TrackEffects.DELAY_OFF }.forEach { applyEffects(it) }
+        }
     }
 }

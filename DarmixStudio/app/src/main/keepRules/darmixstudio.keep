@@ -1,0 +1,6 @@
+-keep class com.darmix.darmixstudio.audio.NativeEngine {
+    native <methods>;
+}
+-keepclasseswithmembernames,includedescriptorclasses class * {
+    native <methods>;
+}

@@ -27,7 +27,9 @@ data class ExportOptions(
     val aac: Boolean = true,
     val stems: Boolean = false,
     val targetLufs: Float = -14f,
-    val loopOnly: Boolean = false
+    val loopOnly: Boolean = false,
+    val stemIds: List<Int> = emptyList(),
+    val includeBacking: Boolean = false
 )
 
 data class ExportedFile(val uri: Uri, val mime: String, val stem: Boolean)
@@ -54,8 +56,13 @@ class Exporter(private val context: Context) {
         val workDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "exports/$base").apply { mkdirs() }
         val mix = File(workDir, "$base.wav")
         val mix16 = File(context.cacheDir, "$base.16.wav")
-        val stemTracks = if (options.stems) project.tracks.filter { !it.mute } else emptyList()
-        val stemFiles = stemTracks.map { File(workDir, "${base}_${safeName(it.name)}.wav") }
+        val stemTracks = if (options.stems) project.tracks.filter { it.id in options.stemIds } else emptyList()
+        val stemNames = stemTracks.map { safeName(it.name) }
+        val stemFiles = stemTracks.mapIndexed { index, track ->
+            val name = stemNames[index]
+            val unique = if (stemNames.count { it == name } > 1) "${name}_${track.id}" else name
+            File(workDir, "${base}_$unique.wav")
+        }
         val useLoop = options.loopOnly && project.hasLoop
         val start = if (useLoop) project.loopStart else maxOf(0L, project.tracks.minOfOrNull { it.visibleStart } ?: 0L)
         val end = if (useLoop) project.loopEnd else project.endFrame + tailFrames
@@ -86,7 +93,7 @@ class Exporter(private val context: Context) {
 
         val files = produced.mapNotNull { (file, mime, stem) -> publish(file, mime, base)?.let { ExportedFile(it, mime, stem) } }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && files.size == produced.size) workDir.deleteRecursively()
-        val folder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Música/DarmixStudio/$base" else workDir.absolutePath
+        val folder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "Music/DarmixStudio/$base" else workDir.absolutePath
         ExportOutcome(
             files = files,
             folder = folder,

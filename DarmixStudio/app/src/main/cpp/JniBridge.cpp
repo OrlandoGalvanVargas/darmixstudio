@@ -1,5 +1,8 @@
 #include <jni.h>
 
+#include <android/asset_manager.h>
+#include <android/asset_manager_jni.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -8,7 +11,9 @@
 #include <vector>
 
 #include "AudioEngine.h"
+#include "Backing.h"
 #include "Expander.h"
+#include "Loudness.h"
 #include "MatchEq.h"
 #include "Punch.h"
 #include "TrackProcessor.h"
@@ -342,6 +347,186 @@ Java_com_darmix_darmixstudio_audio_NativeEngine_detectActivity(JNIEnv *env, jobj
     jlongArray result = env->NewLongArray(3);
     env->SetLongArrayRegion(result, 0, 3, values);
     return result;
+}
+
+JNIEXPORT void JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_setTrackEffects(JNIEnv *env, jobject, jint id, jfloatArray values) {
+    const jsize count = env->GetArrayLength(values);
+    std::vector<float> buffer(static_cast<size_t>(std::max<jsize>(count, 0)));
+    if (count > 0) env->GetFloatArrayRegion(values, 0, count, buffer.data());
+    engine().setTrackEffects(id, buffer.data(), static_cast<int32_t>(buffer.size()));
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_prepareOctave(JNIEnv *, jobject, jint id) {
+    return engine().prepareOctave(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_hasOctave(JNIEnv *, jobject, jint id) {
+    return engine().hasOctave(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_effectsVersion(JNIEnv *, jobject) {
+    return 10;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_prepareBass(JNIEnv *, jobject, jint id) {
+    return engine().prepareBass(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_hasBass(JNIEnv *, jobject, jint id) {
+    return engine().hasBass(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_setSoundBank(JNIEnv *env, jobject, jobject assets, jstring name) {
+    static jobject holder = nullptr;
+    if (holder != nullptr) env->DeleteGlobalRef(holder);
+    holder = env->NewGlobalRef(assets);
+    AAssetManager *manager = AAssetManager_fromJava(env, holder);
+    const std::string file = toString(env, name);
+    SoundBank::shared().setProvider([manager, file]() {
+        std::vector<uint8_t> data;
+        if (manager == nullptr) return data;
+        AAsset *asset = AAssetManager_open(manager, file.c_str(), AASSET_MODE_STREAMING);
+        if (asset == nullptr) return data;
+        const off64_t length = AAsset_getLength64(asset);
+        if (length > 0) {
+            data.resize(static_cast<size_t>(length));
+            size_t offset = 0;
+            while (offset < data.size()) {
+                const int read = AAsset_read(asset, data.data() + offset, data.size() - offset);
+                if (read <= 0) break;
+                offset += static_cast<size_t>(read);
+            }
+            if (offset != data.size()) data.clear();
+        }
+        AAsset_close(asset);
+        return data;
+    });
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_prepareVoice(JNIEnv *, jobject, jint id) {
+    return engine().prepareVoice(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_hasVoice(JNIEnv *, jobject, jint id) {
+    return engine().hasVoice(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_voiceProgress(JNIEnv *, jobject, jint id) {
+    return engine().voiceProgress(id);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_renderDrums(JNIEnv *env, jobject, jstring path, jint sampleRate, jint kit,
+                                                            jlongArray frames, jintArray notes, jintArray velocities,
+                                                            jlong length) {
+    if (frames == nullptr || notes == nullptr || velocities == nullptr || length <= 0 || sampleRate <= 0) return JNI_FALSE;
+    const jsize count = env->GetArrayLength(frames);
+    if (env->GetArrayLength(notes) != count || env->GetArrayLength(velocities) != count) return JNI_FALSE;
+    std::vector<jlong> f(static_cast<size_t>(count));
+    std::vector<jint> n(static_cast<size_t>(count));
+    std::vector<jint> v(static_cast<size_t>(count));
+    if (count > 0) {
+        env->GetLongArrayRegion(frames, 0, count, f.data());
+        env->GetIntArrayRegion(notes, 0, count, n.data());
+        env->GetIntArrayRegion(velocities, 0, count, v.data());
+    }
+    std::vector<DrumHit> hits(static_cast<size_t>(count));
+    for (jsize i = 0; i < count; ++i) hits[static_cast<size_t>(i)] = {f[static_cast<size_t>(i)], n[static_cast<size_t>(i)], v[static_cast<size_t>(i)]};
+    std::vector<float> left;
+    std::vector<float> right;
+    const size_t frameCount = static_cast<size_t>(length);
+    if (!SoundBank::shared().renderDrums(hits, kit, sampleRate, frameCount, left, right)) return JNI_FALSE;
+    std::vector<float> mono(frameCount);
+    for (size_t i = 0; i < frameCount; ++i) mono[i] = 0.5f * (left[i] + right[i]);
+    const double loudness = integratedLoudness(mono.data(), mono.data(), frameCount, sampleRate);
+    float gain = 1.0f;
+    if (loudness > -70.0) gain = static_cast<float>(std::pow(10.0, (-20.0 - loudness) / 20.0));
+    gain = std::clamp(gain, 0.05f, 30.0f);
+    float peak = 0.0f;
+    for (float x : mono) peak = std::max(peak, std::fabs(x * gain));
+    if (peak > 0.89f) gain *= 0.89f / peak;
+    for (float &x : mono) x *= gain;
+    WavWriter writer;
+    if (!writer.open(toString(env, path), sampleRate, 1, WavFormat::Float32)) return JNI_FALSE;
+    const bool written = writer.write(mono.data(), frameCount);
+    return writer.close() && written ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_prepareVocal(JNIEnv *, jobject, jint id) {
+    return engine().prepareVocal(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_hasVocal(JNIEnv *, jobject, jint id) {
+    return engine().hasVocal(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_vocalInfo(JNIEnv *env, jobject, jint id) {
+    const std::vector<int32_t> info = engine().vocalInfo(id);
+    jintArray result = env->NewIntArray(static_cast<jsize>(info.size()));
+    if (result != nullptr) env->SetIntArrayRegion(result, 0, static_cast<jsize>(info.size()), info.data());
+    return result;
+}
+
+JNIEXPORT jlong JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_importBegin(JNIEnv *env, jobject, jstring path, jint inputRate, jint outputRate) {
+    auto *importer = new AudioImporter();
+    if (!importer->begin(toString(env, path), inputRate, outputRate)) {
+        importer->cancel();
+        delete importer;
+        return 0;
+    }
+    return reinterpret_cast<jlong>(importer);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_importPush(JNIEnv *env, jobject, jlong handle, jfloatArray samples, jint count) {
+    auto *importer = reinterpret_cast<AudioImporter *>(handle);
+    if (importer == nullptr || samples == nullptr) return JNI_FALSE;
+    const jsize length = std::min<jsize>(count, env->GetArrayLength(samples));
+    if (length <= 0) return JNI_TRUE;
+    std::vector<float> buffer(static_cast<size_t>(length));
+    env->GetFloatArrayRegion(samples, 0, length, buffer.data());
+    return importer->push(buffer.data(), buffer.size()) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jdoubleArray JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_importFinish(JNIEnv *env, jobject, jlong handle) {
+    auto *importer = reinterpret_cast<AudioImporter *>(handle);
+    double values[6] = {0.0, 0.0, -120.0, 0.0, 0.0, 0.0};
+    if (importer != nullptr) {
+        const ImportResult r = importer->finish();
+        delete importer;
+        values[0] = r.ok ? 1.0 : 0.0;
+        values[1] = static_cast<double>(r.frames);
+        values[2] = r.loudness;
+        values[3] = r.tempo.bpm;
+        values[4] = r.tempo.firstBeat;
+        values[5] = r.tempo.confidence;
+    }
+    jdoubleArray result = env->NewDoubleArray(6);
+    if (result != nullptr) env->SetDoubleArrayRegion(result, 0, 6, values);
+    return result;
+}
+
+JNIEXPORT void JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_importCancel(JNIEnv *, jobject, jlong handle) {
+    auto *importer = reinterpret_cast<AudioImporter *>(handle);
+    if (importer == nullptr) return;
+    importer->cancel();
+    delete importer;
 }
 
 }
