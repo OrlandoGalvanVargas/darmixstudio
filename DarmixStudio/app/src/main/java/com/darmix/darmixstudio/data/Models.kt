@@ -184,6 +184,9 @@ data class Project(
     val customTuning: List<Int>? = null,
     val nextTrackId: Int = 1,
     val tracks: List<TrackModel> = emptyList(),
+    val icon: String = ProjectIcon.WAVE,
+    val coverFile: String? = null,
+    val colorIndex: Int = -1,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis()
 ) {
@@ -210,5 +213,21 @@ data class Project(
     fun snap(frame: Long): Long {
         if (!snapToGrid || beatFrames <= 0.0) return frame
         return (Math.round(frame / beatFrames) * beatFrames).toLong()
+    }
+}
+
+object ProjectIcon {
+    const val WAVE = "onda"
+    const val GUITAR = "guitarra"
+    const val HEADPHONES = "audifonos"
+    const val MIC = "microfono"
+    const val IMAGE = "imagen"
+    val symbols = listOf(WAVE, GUITAR, HEADPHONES, MIC)
+    fun normalize(value: String?): String = when (value) {
+        IMAGE -> IMAGE
+        GUITAR -> GUITAR
+        HEADPHONES -> HEADPHONES
+        MIC -> MIC
+        else -> WAVE
     }
 }

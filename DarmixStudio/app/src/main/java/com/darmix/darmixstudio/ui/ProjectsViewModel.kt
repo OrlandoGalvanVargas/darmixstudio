@@ -1,18 +1,38 @@
 package com.darmix.darmixstudio.ui
 
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.darmix.darmixstudio.DarmixStudioApp
+import com.darmix.darmixstudio.data.CoverImages
 import com.darmix.darmixstudio.data.Project
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
-data class ProjectsStatus(val busy: String? = null, val message: String? = null)
+enum class NoticeKind { DUPLICATED, BACKUP, RESTORED, DELETED, UPDATED, CANCELLED, ERROR }
+
+data class Notice(
+    val title: String,
+    val detail: String,
+    val highlight: String? = null,
+    val kind: NoticeKind,
+    val id: Long = System.nanoTime()
+)
+
+data class ProjectsStatus(
+    val busy: String? = null,
+    val cancellable: Boolean = false,
+    val notice: Notice? = null
+)
 
 class ProjectsViewModel(private val app: DarmixStudioApp) : ViewModel() {
 
@@ -22,6 +42,8 @@ class ProjectsViewModel(private val app: DarmixStudioApp) : ViewModel() {
     private val _status = MutableStateFlow(ProjectsStatus())
     val status: StateFlow<ProjectsStatus> = _status.asStateFlow()
 
+    private var job: Job? = null
+
     init {
         refresh()
     }
@@ -30,57 +52,162 @@ class ProjectsViewModel(private val app: DarmixStudioApp) : ViewModel() {
         viewModelScope.launch { repository.refresh() }
     }
 
-    fun create(name: String, onCreated: (String) -> Unit) {
+    fun coverOf(project: Project): File? = repository.coverFile(project)
+
+    fun isNameTaken(name: String, excludeId: String? = null): Boolean = repository.isNameTaken(name, excludeId)
+
+    fun untitledName(): String = repository.nextUntitledName()
+
+    fun open(projectId: String, onOpen: (String) -> Unit) {
+        viewModelScope.launch { repository.touch(projectId) }
+        onOpen(projectId)
+    }
+
+    fun prepareCover(uri: Uri, onResult: (File?) -> Unit) {
         viewModelScope.launch {
-            val project = repository.create(name)
-            onCreated(project.id)
+            val target = CoverImages.newPendingFile(app)
+            val ok = withContext(Dispatchers.IO) { CoverImages.prepare(app, uri, target) }
+            if (ok) {
+                onResult(target)
+            } else {
+                onResult(null)
+                notify(Notice("Imagen no compatible", "Elige otra imagen de tu teléfono", kind = NoticeKind.ERROR))
+            }
+        }
+    }
+
+    fun discardCover(file: File?) {
+        if (file == null) return
+        viewModelScope.launch(Dispatchers.IO) { file.delete() }
+    }
+
+    fun create(name: String, icon: String, cover: File?, onCreated: (String) -> Unit) {
+        if (job?.isActive == true) return
+        job = viewModelScope.launch {
+            val project = runCatching { repository.create(name, icon, cover) }.getOrNull()
+            if (project != null) {
+                onCreated(project.id)
+            } else {
+                notify(Notice("No se pudo crear el proyecto", "Inténtalo de nuevo", kind = NoticeKind.ERROR))
+            }
+        }
+    }
+
+    fun update(projectId: String, name: String, icon: String, cover: File?) {
+        viewModelScope.launch {
+            val updated = runCatching { repository.update(projectId, name, icon, cover) }.getOrNull()
+            if (updated != null) {
+                notify(Notice("Proyecto actualizado", "Se guardaron los cambios de ${updated.name}", updated.name, NoticeKind.UPDATED))
+            } else {
+                notify(Notice("No se pudieron guardar los cambios", "Inténtalo de nuevo", kind = NoticeKind.ERROR))
+            }
         }
     }
 
     fun delete(projectId: String) {
-        viewModelScope.launch { repository.delete(projectId) }
-    }
-
-    fun rename(projectId: String, name: String) {
-        viewModelScope.launch { repository.rename(projectId, name) }
+        if (job?.isActive == true) return
+        val name = projects.value.firstOrNull { it.id == projectId }?.name ?: return
+        _status.value = ProjectsStatus(busy = "Eliminando proyecto…")
+        job = viewModelScope.launch {
+            runCatching { repository.delete(projectId) }
+            finish(Notice("Proyecto eliminado", "Se eliminó $name", name, NoticeKind.DELETED))
+        }
     }
 
     fun duplicate(projectId: String) {
-        if (_status.value.busy != null) return
-        _status.value = ProjectsStatus(busy = "Duplicando proyecto…")
-        viewModelScope.launch {
-            val copy = repository.duplicate(projectId)
-            _status.value = ProjectsStatus(message = if (copy != null) "Se creó «${copy.name}»" else "No se pudo duplicar el proyecto")
+        if (job?.isActive == true) return
+        _status.value = ProjectsStatus(busy = "Duplicando proyecto…", cancellable = true)
+        job = viewModelScope.launch {
+            try {
+                val copy = repository.duplicate(projectId)
+                if (copy != null) {
+                    finish(Notice("Proyecto duplicado", "Se creó ${copy.name}", copy.name, NoticeKind.DUPLICATED))
+                } else {
+                    finish(Notice("No se pudo duplicar el proyecto", "Inténtalo de nuevo", kind = NoticeKind.ERROR))
+                }
+            } catch (e: CancellationException) {
+                finish(Notice("Duplicado cancelado", "No se creó ninguna copia", kind = NoticeKind.CANCELLED))
+                throw e
+            }
         }
     }
 
     fun backup(projectId: String, uri: Uri) {
-        if (_status.value.busy != null) return
-        _status.value = ProjectsStatus(busy = "Guardando respaldo…")
-        viewModelScope.launch {
-            val ok = withContext(Dispatchers.IO) {
-                runCatching {
+        if (job?.isActive == true) return
+        val name = projects.value.firstOrNull { it.id == projectId }?.name ?: ""
+        _status.value = ProjectsStatus(busy = "Guardando respaldo…", cancellable = true)
+        job = viewModelScope.launch {
+            try {
+                val ok = withContext(Dispatchers.IO) {
                     app.contentResolver.openOutputStream(uri, "wt")?.use { repository.exportBackup(projectId, it) } ?: false
-                }.getOrDefault(false)
+                }
+                if (ok) {
+                    finish(Notice("Respaldo guardado", "El respaldo de $name está listo", name, NoticeKind.BACKUP))
+                } else {
+                    removeDocument(uri)
+                    finish(Notice("No se pudo guardar el respaldo", "Inténtalo de nuevo", kind = NoticeKind.ERROR))
+                }
+            } catch (e: CancellationException) {
+                removeDocument(uri)
+                finish(Notice("Respaldo cancelado", "No se guardó ningún archivo", kind = NoticeKind.CANCELLED))
+                throw e
+            } catch (_: Exception) {
+                removeDocument(uri)
+                finish(Notice("No se pudo guardar el respaldo", "Inténtalo de nuevo", kind = NoticeKind.ERROR))
             }
-            _status.value = ProjectsStatus(message = if (ok) "Respaldo guardado" else "No se pudo guardar el respaldo")
         }
     }
 
     fun restore(uri: Uri) {
-        if (_status.value.busy != null) return
-        _status.value = ProjectsStatus(busy = "Restaurando respaldo…")
-        viewModelScope.launch {
-            val project = withContext(Dispatchers.IO) {
-                runCatching { app.contentResolver.openInputStream(uri)?.use { repository.importBackup(it) } }.getOrNull()
+        if (job?.isActive == true) return
+        _status.value = ProjectsStatus(busy = "Restaurando respaldo…", cancellable = true)
+        job = viewModelScope.launch {
+            try {
+                val project = withContext(Dispatchers.IO) {
+                    app.contentResolver.openInputStream(uri)?.use { repository.importBackup(it) }
+                }
+                if (project != null) {
+                    val count = project.tracks.size
+                    finish(
+                        Notice(
+                            "Respaldo restaurado",
+                            "${project.name} con $count ${if (count == 1) "pista" else "pistas"}",
+                            project.name,
+                            NoticeKind.RESTORED
+                        )
+                    )
+                } else {
+                    finish(Notice("Respaldo no válido", "El archivo no es un respaldo de DarmixStudio", kind = NoticeKind.ERROR))
+                }
+            } catch (e: CancellationException) {
+                finish(Notice("Restauración cancelada", "No se agregó ningún proyecto", kind = NoticeKind.CANCELLED))
+                throw e
+            } catch (_: Exception) {
+                finish(Notice("No se pudo restaurar", "Revisa el archivo e inténtalo de nuevo", kind = NoticeKind.ERROR))
             }
-            _status.value = ProjectsStatus(
-                message = if (project != null) "Se restauró «${project.name}» con ${project.tracks.size} pistas" else "El archivo no es un respaldo válido de DarmixStudio"
-            )
         }
     }
 
-    fun dismissMessage() {
-        _status.value = _status.value.copy(message = null)
+    fun cancel() {
+        if (_status.value.cancellable) job?.cancel()
+    }
+
+    fun dismissNotice(id: Long) {
+        val current = _status.value
+        if (current.notice?.id == id) _status.value = current.copy(notice = null)
+    }
+
+    private suspend fun removeDocument(uri: Uri) {
+        withContext(Dispatchers.IO + NonCancellable) {
+            runCatching { DocumentsContract.deleteDocument(app.contentResolver, uri) }
+        }
+    }
+
+    private fun finish(notice: Notice) {
+        _status.value = ProjectsStatus(notice = notice)
+    }
+
+    private fun notify(notice: Notice) {
+        _status.value = _status.value.copy(notice = notice)
     }
 }
