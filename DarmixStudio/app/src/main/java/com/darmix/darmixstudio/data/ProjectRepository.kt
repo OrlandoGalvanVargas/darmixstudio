@@ -2,6 +2,8 @@ package com.darmix.darmixstudio.data
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
@@ -9,6 +11,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -38,6 +41,7 @@ class ProjectRepository(context: Context) {
     val projects: StateFlow<List<Project>> = _projects.asStateFlow()
     @Volatile
     private var cleaned = false
+    private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun projectDir(projectId: String): File = File(root, projectId).apply { mkdirs() }
 
@@ -48,9 +52,10 @@ class ProjectRepository(context: Context) {
     fun coverFile(project: Project): File? {
         val name = project.coverFile ?: return null
         if (project.icon != ProjectIcon.IMAGE || !isSafeName(name)) return null
-        val file = File(File(root, project.id), name)
-        return if (file.isFile) file else null
+        return File(File(root, project.id), name)
     }
+
+    private fun existingCover(project: Project): File? = coverFile(project)?.takeIf { it.isFile }
 
     suspend fun refresh() = withContext(Dispatchers.IO) {
         if (!cleaned) {
@@ -131,7 +136,7 @@ class ProjectRepository(context: Context) {
                 null
             }
         }
-        removed?.deleteRecursively()
+        if (removed != null) cleanup.launch { removed.deleteRecursively() }
         Unit
     }
 
@@ -185,7 +190,7 @@ class ProjectRepository(context: Context) {
                     val file = File(from, name)
                     if (file.isFile) copyCancellable(file, File(to, name))
                 }
-                val sourceCover = coverFile(source)
+                val sourceCover = existingCover(source)
                 val coverName = if (sourceCover != null) {
                     val name = newCoverName()
                     copyCancellable(sourceCover, File(targetDir, name))
@@ -232,7 +237,7 @@ class ProjectRepository(context: Context) {
                     file.inputStream().use { copyCancellable(it, zip) }
                     zip.closeEntry()
                 }
-                val cover = coverFile(project)
+                val cover = existingCover(project)
                 if (cover != null) {
                     zip.putNextEntry(ZipEntry("$COVER_DIR/${cover.name}"))
                     cover.inputStream().use { copyCancellable(it, zip) }

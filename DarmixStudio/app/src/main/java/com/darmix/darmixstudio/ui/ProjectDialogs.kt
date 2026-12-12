@@ -145,7 +145,9 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -195,13 +197,18 @@ internal fun ProjectEditorDialog(
     onConfirm: (name: String, icon: String, cover: File?) -> Unit
 ) {
     val editing = project != null
-    var name by rememberSaveable(project?.id) { mutableStateOf(project?.name ?: "") }
+    var field by rememberSaveable(project?.id, stateSaver = TextFieldValue.Saver) {
+        val initial = project?.name ?: ""
+        mutableStateOf(TextFieldValue(initial, TextRange(initial.length)))
+    }
+    val name = field.text
     val existingCover = remember(project) { project?.let { viewModel.coverOf(it) } }
     var icon by rememberSaveable(project?.id) {
         mutableStateOf(if (existingCover != null) ProjectIcon.IMAGE else ProjectIcon.normalize(project?.icon).let { if (it == ProjectIcon.IMAGE) ProjectIcon.WAVE else it })
     }
     var pendingPath by rememberSaveable(project?.id) { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var coverError by remember { mutableStateOf(false) }
     val pending = pendingPath?.let { File(it) }?.takeIf { it.isFile }
     val imageFile = pending ?: existingCover
     val placeholder = remember(project?.id) { if (editing) ProjectRepository.DEFAULT_NAME else viewModel.untitledName() }
@@ -211,8 +218,10 @@ internal fun ProjectEditorDialog(
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             loading = true
+            coverError = false
             viewModel.prepareCover(uri) { file ->
                 loading = false
+                coverError = file == null
                 if (file != null) {
                     viewModel.discardCover(pendingPath?.let { File(it) })
                     pendingPath = file.path
@@ -254,10 +263,18 @@ internal fun ProjectEditorDialog(
         }
         Spacer(Modifier.height(8.dp))
         ProjectNameField(
-            value = name,
+            value = field,
             placeholder = placeholder,
             error = taken,
-            onValue = { name = it.replace('\n', ' ').take(ProjectRepository.NAME_MAX) },
+            onValue = { value ->
+                val clean = value.text.replace('\n', ' ')
+                field = if (clean.length <= ProjectRepository.NAME_MAX) {
+                    value.copy(text = clean)
+                } else {
+                    val cut = clean.take(ProjectRepository.NAME_MAX)
+                    value.copy(text = cut, selection = TextRange(minOf(value.selection.end, cut.length)))
+                }
+            },
             onDone = confirm
         )
         AnimatedVisibility(visible = taken) {
@@ -283,7 +300,7 @@ internal fun ProjectEditorDialog(
                         painterResource(iconRes(symbol)),
                         contentDescription = null,
                         tint = if (selected) Color(0xFF52C994) else Ds.MosaicosOscuros[index],
-                        modifier = Modifier.fillMaxSize(if (symbol == ProjectIcon.WAVE) 0.66f else 0.6f)
+                        modifier = Modifier.fillMaxSize(if (symbol == ProjectIcon.WAVE) 0.8f else 0.74f)
                     )
                 }
             }
@@ -295,6 +312,13 @@ internal fun ProjectEditorDialog(
                 onClick = {
                     if (imageFile != null && icon != ProjectIcon.IMAGE) icon = ProjectIcon.IMAGE else pick()
                 }
+            )
+        }
+        AnimatedVisibility(visible = coverError) {
+            Text(
+                "No se pudo usar esa imagen, elige otra",
+                style = ds(12.5.sp, FontWeight.Medium, Ds.Rojo),
+                modifier = Modifier.padding(top = 10.dp, start = 2.dp)
             )
         }
         Spacer(Modifier.height(26.dp))
@@ -439,7 +463,7 @@ private fun SelectedBadge(visible: Boolean, modifier: Modifier) {
 }
 
 @Composable
-private fun ProjectNameField(value: String, placeholder: String, error: Boolean, onValue: (String) -> Unit, onDone: () -> Unit) {
+private fun ProjectNameField(value: TextFieldValue, placeholder: String, error: Boolean, onValue: (TextFieldValue) -> Unit, onDone: () -> Unit) {
     val focus = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(13.dp)
@@ -475,7 +499,7 @@ private fun ProjectNameField(value: String, placeholder: String, error: Boolean,
                     .padding(horizontal = 16.dp, vertical = 15.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                if (value.isEmpty()) {
+                if (value.text.isEmpty()) {
                     Text(placeholder, style = ds(16.5.sp, FontWeight.Normal, Color(0xFF6E747B)), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 inner()
@@ -495,7 +519,7 @@ internal fun DsDialogFrame(onDismiss: () -> Unit, border: Color, background: Bru
             val shape = RoundedCornerShape(22.dp)
             Column(
                 modifier = Modifier
-                    .padding(horizontal = 20.dp, vertical = 24.dp)
+                    .padding(horizontal = 16.dp, vertical = 24.dp)
                     .widthIn(max = 440.dp)
                     .fillMaxWidth()
                     .shadow(24.dp, shape)
@@ -552,10 +576,14 @@ internal fun DeleteProjectDialog(project: Project, onDismiss: () -> Unit, onConf
         border = Color(0x59E5636A),
         background = Brush.verticalGradient(listOf(Color(0xFF261B1F), Color(0xFF181C21)))
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ds_wave_off), contentDescription = null, tint = Color(0xFFF26B72), modifier = Modifier.size(26.dp))
-            Spacer(Modifier.width(12.dp))
-            Text("Eliminar proyecto", style = ds(18.sp, FontWeight.Bold, Color.White))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(painterResource(R.drawable.ds_wave_off), contentDescription = null, tint = Color(0xFFFF7A80), modifier = Modifier.size(26.dp))
+            Spacer(Modifier.width(10.dp))
+            Text("Eliminar proyecto", style = ds(18.sp, FontWeight.Bold, Color(0xFFFF7A80)))
         }
         Spacer(Modifier.height(18.dp))
         Text(
@@ -600,6 +628,7 @@ private fun SlideToDelete(onConfirm: () -> Unit) {
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val drag = remember { Animatable(0f) }
+    val target = remember { mutableFloatStateOf(0f) }
     var done by remember { mutableStateOf(false) }
     var armed by remember { mutableStateOf(false) }
     var dragging by remember { mutableStateOf(false) }
@@ -623,7 +652,10 @@ private fun SlideToDelete(onConfirm: () -> Unit) {
         val knob = 52.dp
         val inset = 5.dp
         val insetPx = with(density) { inset.toPx() }
-        val maxPx = with(density) { (maxWidth - knob - inset * 2).toPx() }.coerceAtLeast(1f)
+        val trackWidth = maxWidth
+        val maxPx = with(density) { (trackWidth - knob - inset * 2).toPx() }.coerceAtLeast(1f)
+        val compact = trackWidth < 300.dp
+        val tiny = trackWidth < 260.dp
         val progress = (drag.value / maxPx).coerceIn(0f, 1f)
         val pill = RoundedCornerShape(50)
         Box(
@@ -649,7 +681,12 @@ private fun SlideToDelete(onConfirm: () -> Unit) {
         ) {
             Chevrons()
             Spacer(Modifier.width(6.dp))
-            Text("Desliza para eliminar", style = ds(14.5.sp, FontWeight.SemiBold, Color.White), maxLines = 1, softWrap = false)
+            Text(
+                if (tiny) "Desliza" else "Desliza para eliminar",
+                style = ds(if (compact) 13.5.sp else 14.5.sp, FontWeight.SemiBold, Color.White),
+                maxLines = 1,
+                softWrap = false
+            )
         }
         TrashCan(
             open = ((progress - 0.35f) / 0.5f).coerceIn(0f, 1f),
@@ -669,16 +706,21 @@ private fun SlideToDelete(onConfirm: () -> Unit) {
                 .background(Brush.verticalGradient(listOf(Color(0xFFF2626A), Color(0xFFD9363E))))
                 .pointerInput(maxPx) {
                     detectHorizontalDragGestures(
-                        onDragStart = { if (!done) dragging = true },
+                        onDragStart = {
+                            if (!done) {
+                                dragging = true
+                                target.floatValue = drag.value
+                                scope.launch { drag.stop() }
+                            }
+                        },
                         onDragEnd = {
                             dragging = false
                             if (!done) scope.launch {
-                                if (drag.value >= maxPx * 0.86f) {
+                                if (target.floatValue >= maxPx * 0.86f) {
                                     done = true
-                                    drag.animateTo(maxPx, tween(140))
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    delay(120)
                                     confirmAction()
+                                    drag.animateTo(maxPx, tween(100))
                                 } else {
                                     armed = false
                                     drag.animateTo(0f, spring(dampingRatio = 0.55f, stiffness = 380f))
@@ -695,17 +737,25 @@ private fun SlideToDelete(onConfirm: () -> Unit) {
                     ) { change, amount ->
                         if (!done) {
                             change.consume()
-                            val next = (drag.value + amount).coerceIn(0f, maxPx)
+                            val next = (target.floatValue + amount).coerceIn(0f, maxPx)
+                            target.floatValue = next
                             scope.launch { drag.snapTo(next) }
                             val reached = next >= maxPx * 0.86f
-                            if (reached && !armed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            armed = reached
+                            if (next >= maxPx * 0.985f) {
+                                done = true
+                                dragging = false
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                confirmAction()
+                            } else {
+                                if (reached && !armed) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                armed = reached
+                            }
                         }
                     }
                 },
             contentAlignment = Alignment.Center
         ) {
-            Icon(painterResource(R.drawable.ds_wave), contentDescription = null, tint = Color.White, modifier = Modifier.size(28.dp))
+            Icon(painterResource(R.drawable.ds_wave), contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
         }
     }
 }

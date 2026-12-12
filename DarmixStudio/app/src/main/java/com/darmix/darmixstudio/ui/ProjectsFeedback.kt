@@ -192,7 +192,7 @@ internal fun NoticeBanner(notice: Notice?, onDismiss: (Long) -> Unit, modifier: 
     val dismiss by rememberUpdatedState(onDismiss)
     LaunchedEffect(notice?.id) {
         val current = notice ?: return@LaunchedEffect
-        delay(if (current.kind == NoticeKind.ERROR) 5200L else 4200L)
+        delay(NoticeDuration)
         dismiss(current.id)
     }
     val drag = remember { Animatable(0f) }
@@ -200,23 +200,22 @@ internal fun NoticeBanner(notice: Notice?, onDismiss: (Long) -> Unit, modifier: 
     LaunchedEffect(notice?.id) { drag.snapTo(0f) }
     AnimatedVisibility(
         visible = notice != null,
-        enter = slideInVertically(spring(dampingRatio = 0.78f, stiffness = 420f)) { -it - 40 } + fadeIn(tween(160)),
-        exit = slideOutVertically(tween(220)) { -it - 40 } + fadeOut(tween(180)),
+        enter = slideInVertically(tween(220, easing = FastOutSlowInEasing)) { -it - 40 } + fadeIn(tween(140)),
+        exit = slideOutVertically(tween(180)) { -it - 40 } + fadeOut(tween(150)),
         modifier = modifier
     ) {
         val item = shown ?: return@AnimatedVisibility
-        val accent = noticeAccent(item.kind)
-        val shape = RoundedCornerShape(18.dp)
-        Row(
+        val style = noticeStyle(item.kind)
+        val shape = RoundedCornerShape(26.dp)
+        Column(
             modifier = Modifier
-                .widthIn(max = 520.dp)
-                .fillMaxWidth()
+                .widthIn(max = 480.dp)
                 .offset { IntOffset(0, drag.value.roundToInt()) }
                 .pointerInput(item.id) {
                     detectVerticalDragGestures(
                         onDragEnd = {
                             scope.launch {
-                                if (drag.value < -40f) dismiss(item.id) else drag.animateTo(0f, spring())
+                                if (drag.value < -30f) dismiss(item.id) else drag.animateTo(0f, spring())
                             }
                         }
                     ) { change, amount ->
@@ -224,67 +223,41 @@ internal fun NoticeBanner(notice: Notice?, onDismiss: (Long) -> Unit, modifier: 
                         scope.launch { drag.snapTo((drag.value + amount).coerceAtMost(0f)) }
                     }
                 }
-                .shadow(20.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
+                .shadow(14.dp, shape, ambientColor = Color.Black, spotColor = Color.Black)
                 .clip(shape)
-                .background(Brush.verticalGradient(listOf(Color(0xF7202830), Color(0xF7181E24))))
-                .border(1.dp, accent.copy(alpha = 0.38f), shape)
+                .background(style.background)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { dismiss(item.id) }
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 18.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(Modifier.size(38.dp)) {
-                Icon(
-                    painterResource(noticeIcon(item.kind)),
-                    contentDescription = null,
-                    tint = accent,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .size(28.dp)
-                )
-                if (item.kind in SuccessKinds) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Ds.Verde)
-                            .border(1.5.dp, Color(0xFF1B2127), CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(painterResource(R.drawable.ds_check), contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
-                    }
-                }
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(item.title, style = ds(15.5.sp, FontWeight.SemiBold, Color.White), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    highlightedText(item.detail, item.highlight),
-                    style = ds(13.5.sp, FontWeight.Normal, Ds.Tenue),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Text(
+                item.title,
+                style = ds(15.sp, FontWeight.SemiBold, Color.White),
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(1.dp))
+            Text(
+                highlightedText(item.detail, item.highlight),
+                style = ds(13.5.sp, FontWeight.Normal, Color(0xEBFFFFFF)),
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
 
-private val SuccessKinds = setOf(NoticeKind.DUPLICATED, NoticeKind.BACKUP, NoticeKind.RESTORED, NoticeKind.UPDATED)
+private const val NoticeDuration = 2500L
 
-private fun noticeAccent(kind: NoticeKind): Color = when (kind) {
-    NoticeKind.ERROR, NoticeKind.DELETED -> Color(0xFFF26B72)
-    NoticeKind.CANCELLED -> Color(0xFF5FA8EE)
-    else -> Color(0xFF52C994)
-}
+private class NoticeStyle(val background: Color)
 
-private fun noticeIcon(kind: NoticeKind): Int = when (kind) {
-    NoticeKind.DUPLICATED -> R.drawable.ds_copy_add
-    NoticeKind.BACKUP -> R.drawable.ds_cloud_up
-    NoticeKind.RESTORED -> R.drawable.ds_cloud_down
-    NoticeKind.DELETED -> R.drawable.ds_trash
-    NoticeKind.UPDATED -> R.drawable.ds_edit
-    NoticeKind.CANCELLED, NoticeKind.ERROR -> R.drawable.ds_alert
+private fun noticeStyle(kind: NoticeKind): NoticeStyle = when (kind) {
+    NoticeKind.ERROR -> NoticeStyle(Color(0xFFC9424B))
+    NoticeKind.DELETED -> NoticeStyle(Color(0xFFB84850))
+    NoticeKind.CANCELLED -> NoticeStyle(Color(0xFF3A7BC0))
+    else -> NoticeStyle(Ds.Verde)
 }
 
 private fun highlightedText(text: String, highlight: String?): AnnotatedString = buildAnnotatedString {
@@ -293,11 +266,13 @@ private fun highlightedText(text: String, highlight: String?): AnnotatedString =
         append(text)
     } else {
         append(text.substring(0, index))
-        withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = Color.White)) { append(highlight) }
+        withStyle(SpanStyle(fontWeight = FontWeight.Bold, color = Color.White)) { append(highlight) }
         append(text.substring(index + highlight.length))
     }
 }
 
+private const val BusyRevealDelay = 200L
+private const val BusyMinimumTime = 700L
 private const val GuitarRatio = 540f / 900f
 private const val HeadX = 0.80f
 private const val HeadY = 0.03f
@@ -311,11 +286,18 @@ internal fun BusyOverlay(text: String?, cancellable: Boolean, onCancel: () -> Un
         lastCancellable = cancellable
     }
     var revealed by remember { mutableStateOf(false) }
+    var revealedAt by remember { mutableLongStateOf(0L) }
     LaunchedEffect(text != null) {
-        revealed = false
         if (text != null) {
-            delay(220)
-            revealed = true
+            if (!revealed) {
+                delay(BusyRevealDelay)
+                revealed = true
+                revealedAt = System.currentTimeMillis()
+            }
+        } else if (revealed) {
+            val elapsed = System.currentTimeMillis() - revealedAt
+            if (elapsed < BusyMinimumTime) delay(BusyMinimumTime - elapsed)
+            revealed = false
         }
     }
     if (text != null) {
@@ -325,8 +307,15 @@ internal fun BusyOverlay(text: String?, cancellable: Boolean, onCancel: () -> Un
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
         )
     }
+    if (text == null && revealed) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { }
+        )
+    }
     AnimatedVisibility(
-        visible = text != null && revealed,
+        visible = revealed,
         enter = fadeIn(tween(260)),
         exit = fadeOut(tween(220))
     ) {

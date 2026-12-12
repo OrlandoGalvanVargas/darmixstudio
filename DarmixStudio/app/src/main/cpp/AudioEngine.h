@@ -50,6 +50,8 @@ struct Track {
     std::atomic<int64_t> trimEnd{-1};
     std::atomic<int64_t> fadeIn{0};
     std::atomic<int64_t> fadeOut{0};
+    std::atomic<int64_t> holeStart{INT64_MIN};
+    std::atomic<int64_t> holeEnd{INT64_MIN};
     float currentLeft = 0.0f;
     float currentRight = 0.0f;
     float currentSend = 0.0f;
@@ -94,10 +96,14 @@ struct Track {
 };
 
 struct TrackWindow {
+    static constexpr int64_t kDeclick = 64;
+
     int64_t begin = 0;
     int64_t end = 0;
     int64_t fadeIn = 0;
     int64_t fadeOut = 0;
+    int64_t holeBegin = 0;
+    int64_t holeEnd = 0;
 
     static TrackWindow of(const Track &track) {
         TrackWindow w;
@@ -108,24 +114,51 @@ struct TrackWindow {
         const int64_t span = w.end - w.begin;
         w.fadeIn = std::clamp<int64_t>(track.fadeIn.load(std::memory_order_relaxed), 0, span);
         w.fadeOut = std::clamp<int64_t>(track.fadeOut.load(std::memory_order_relaxed), 0, span - w.fadeIn);
+        const int64_t holeStart = track.holeStart.load(std::memory_order_relaxed);
+        const int64_t holeEnd = track.holeEnd.load(std::memory_order_relaxed);
+        if (holeStart != INT64_MIN && holeEnd > holeStart) {
+            const int64_t origin = track.startFrame.load(std::memory_order_relaxed);
+            w.holeBegin = holeStart == INT64_MAX ? length : holeStart - origin;
+            w.holeEnd = holeEnd == INT64_MAX ? INT64_MAX / 2 : holeEnd - origin;
+        }
         return w;
     }
 
-    float gainAt(int64_t index) const {
-        if (index < begin + fadeIn) {
-            const double t = static_cast<double>(index - begin + 1) / static_cast<double>(fadeIn + 1);
-            return static_cast<float>(std::sin(t * 1.5707963267948966));
+    bool hasHole() const { return holeEnd > holeBegin; }
+
+    float holeGain(int64_t index) const {
+        if (!hasHole()) return 1.0f;
+        if (index >= holeBegin && index < holeEnd) return 0.0f;
+        if (index < holeBegin && index >= holeBegin - kDeclick) {
+            return static_cast<float>(holeBegin - index) / static_cast<float>(kDeclick + 1);
         }
-        if (index >= end - fadeOut) {
-            const double t = static_cast<double>(end - index) / static_cast<double>(fadeOut + 1);
-            return static_cast<float>(std::sin(t * 1.5707963267948966));
+        if (index >= holeEnd && index < holeEnd + kDeclick) {
+            return static_cast<float>(index - holeEnd + 1) / static_cast<float>(kDeclick + 1);
         }
         return 1.0f;
     }
 
-    bool needsEnvelope(int64_t from, int64_t to) const {
-        return from < begin + fadeIn || to > end - fadeOut;
+    float gainAt(int64_t index) const {
+        float gain = 1.0f;
+        if (index < begin + fadeIn) {
+            const double t = static_cast<double>(index - begin + 1) / static_cast<double>(fadeIn + 1);
+            gain = static_cast<float>(std::sin(t * 1.5707963267948966));
+        } else if (index >= end - fadeOut) {
+            const double t = static_cast<double>(end - index) / static_cast<double>(fadeOut + 1);
+            gain = static_cast<float>(std::sin(t * 1.5707963267948966));
+        }
+        return gain * holeGain(index);
     }
+
+    bool needsEnvelope(int64_t from, int64_t to) const {
+        if (from < begin + fadeIn || to > end - fadeOut) return true;
+        return hasHole() && to > holeBegin - kDeclick && from < holeEnd + kDeclick;
+    }
+};
+
+struct PreviewClip {
+    uint32_t serial = 0;
+    std::vector<float> samples;
 };
 
 struct TrackSet {
@@ -200,7 +233,7 @@ public:
     void close();
 
     void play(int64_t fromFrame);
-    bool beginRecording(const std::string &path, int64_t fromFrame, int64_t countInFrames);
+    bool beginRecording(const std::string &path, int64_t fromFrame, int64_t countInFrames, bool countClicks);
     void stop();
     RecordingResult finishRecording();
     bool recordingPending() const;
@@ -213,6 +246,9 @@ public:
     ExportResult exportMix(const ExportRequest &request);
     void setTrackStart(int32_t id, int64_t startFrame);
     void setTrackEdit(int32_t id, int64_t trimStart, int64_t trimEnd, int64_t fadeIn, int64_t fadeOut);
+    void setTrackHole(int32_t id, int64_t from, int64_t to);
+    void playPreview(std::vector<float> &&samples);
+    void stopPreview();
     void setLoop(bool enabled, int64_t start, int64_t end);
     void setTrackEffects(int32_t id, const float *values, int32_t count);
     bool prepareOctave(int32_t id);
@@ -266,6 +302,7 @@ private:
         std::unique_ptr<TrackSet> set;
         std::shared_ptr<Track> track;
         std::shared_ptr<VoiceAudio> voice;
+        std::shared_ptr<PreviewClip> preview;
     };
 
     int32_t openLocked();
@@ -276,7 +313,7 @@ private:
     void collectGarbageLocked(bool force);
     void writerLoop();
     bool estimateTimeline(int64_t inputFrame, double &timelineFrame);
-    void issueCommand(int32_t command, int64_t frame, int64_t countInEnd);
+    void issueCommand(int32_t command, int64_t frame, int64_t countInEnd, int64_t countInStart = INT64_MIN);
     void renderMetronome(float *left, float *right, int64_t pos, int32_t numFrames);
 
     std::mutex mControlMutex;
@@ -305,6 +342,13 @@ private:
     std::atomic<int64_t> mPosition{0};
     std::atomic<int64_t> mTimelineDelta{0};
     std::atomic<int64_t> mCountInEnd{INT64_MIN};
+    std::atomic<int64_t> mCountInStart{INT64_MIN};
+    std::atomic<int64_t> mCommandCountInStart{INT64_MIN};
+    std::shared_ptr<PreviewClip> mPreviewOwner;
+    std::atomic<PreviewClip *> mPreview{nullptr};
+    uint32_t mPreviewSerial = 0;
+    uint32_t mPreviewApplied = 0;
+    size_t mPreviewPosition = 0;
     std::atomic<int64_t> mOutFramesCounter{0};
     std::atomic<int64_t> mInFramesCounter{0};
     std::atomic<uint64_t> mCallbackEpoch{0};

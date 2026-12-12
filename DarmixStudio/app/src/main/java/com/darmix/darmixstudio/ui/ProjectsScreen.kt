@@ -62,6 +62,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -96,6 +97,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
@@ -307,7 +309,7 @@ fun ProjectsScreen(viewModel: ProjectsViewModel, onOpen: (String) -> Unit) {
             Row(
                 Modifier
                     .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .windowInsetsPadding(WindowInsets.displayCutout.union(WindowInsets.navigationBars).only(WindowInsetsSides.Horizontal))
             ) {
                 Column(
                     modifier = Modifier
@@ -633,9 +635,11 @@ private fun ProjectsList(
         EmptyProjects(modifier.padding(bottom = bottomPadding))
         return
     }
+    BoxWithConstraints(modifier) {
+    val metrics = cardMetrics(minOf(maxWidth, 560.dp))
     LazyColumn(
         state = state,
-        modifier = modifier,
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -646,6 +650,7 @@ private fun ProjectsList(
                 cover = coverOf(project),
                 now = now,
                 busy = busy,
+                metrics = metrics,
                 modifier = Modifier
                     .animateItem()
                     .widthIn(max = 560.dp)
@@ -658,6 +663,24 @@ private fun ProjectsList(
             )
         }
     }
+    }
+}
+
+internal class CardMetrics(
+    val tileWidth: Dp,
+    val tileHeight: Dp,
+    val waveIcon: Dp,
+    val symbolIcon: Dp,
+    val gap: Dp,
+    val title: TextUnit,
+    val meta: TextUnit,
+    val metaGap: Dp
+)
+
+private fun cardMetrics(width: Dp): CardMetrics = when {
+    width < 300.dp -> CardMetrics(46.dp, 52.dp, 36.dp, 32.dp, 9.dp, 13.5.sp, 11.5.sp, 6.dp)
+    width < 340.dp -> CardMetrics(54.dp, 58.dp, 42.dp, 38.dp, 10.dp, 14.sp, 12.sp, 8.dp)
+    else -> CardMetrics(64.dp, 62.dp, 48.dp, 44.dp, 12.dp, 14.5.sp, 12.5.sp, 10.dp)
 }
 
 @Composable
@@ -666,6 +689,7 @@ private fun ProjectCard(
     cover: File?,
     now: Long,
     busy: Boolean,
+    metrics: CardMetrics,
     modifier: Modifier,
     onOpen: () -> Unit,
     onEdit: () -> Unit,
@@ -678,7 +702,7 @@ private fun ProjectCard(
     val menu = remember { MutableTransitionState(false) }
     val open = menu.targetState
     var cardWidth by remember { mutableIntStateOf(0) }
-    val contentAlpha by animateFloatAsState(if (open) 0.3f else 1f, tween(220), label = "dim")
+    val contentAlpha by animateFloatAsState(if (open) 0.3f else 1f, tween(150), label = "dim")
     LaunchedEffect(busy) { if (busy) menu.targetState = false }
     Box(modifier.onSizeChanged { cardWidth = it.width }) {
         Row(
@@ -705,10 +729,16 @@ private fun ProjectCard(
                     .graphicsLayer { alpha = contentAlpha },
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ProjectTile(project, cover, Modifier.size(width = 46.dp, height = 60.dp))
+                ProjectTile(
+                    project,
+                    cover,
+                    Modifier.size(width = metrics.tileWidth, height = metrics.tileHeight),
+                    metrics.waveIcon,
+                    metrics.symbolIcon
+                )
                 Box(
                     Modifier
-                        .padding(start = 12.dp, end = 12.dp)
+                        .padding(horizontal = metrics.gap)
                         .width(1.dp)
                         .height(44.dp)
                         .background(Ds.Separador)
@@ -716,12 +746,12 @@ private fun ProjectCard(
                 Column(Modifier.weight(1f)) {
                     Text(
                         project.name,
-                        style = ds(14.5.sp, FontWeight.SemiBold),
+                        style = ds(metrics.title, FontWeight.SemiBold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(Modifier.height(5.dp))
-                    ProjectMeta(project)
+                    ProjectMeta(project, metrics)
                     Spacer(Modifier.height(5.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(painterResource(R.drawable.ds_clock), contentDescription = null, tint = Ds.Tenue.copy(alpha = 0.8f), modifier = Modifier.size(13.dp))
@@ -770,7 +800,7 @@ private fun ProjectCard(
 
 @Composable
 private fun Kebab(open: Boolean, enabled: Boolean, label: String, onClick: () -> Unit) {
-    val ring by animateFloatAsState(if (open) 1f else 0f, tween(200), label = "ring")
+    val ring by animateFloatAsState(if (open) 1f else 0f, tween(120), label = "ring")
     Box(
         modifier = Modifier
             .padding(end = 4.dp)
@@ -786,7 +816,7 @@ private fun Kebab(open: Boolean, enabled: Boolean, label: String, onClick: () ->
 }
 
 @Composable
-internal fun ProjectTile(project: Project, cover: File?, modifier: Modifier) {
+internal fun ProjectTile(project: Project, cover: File?, modifier: Modifier, waveSize: Dp, symbolSize: Dp) {
     val image = rememberCoverBitmap(cover)
     val shape = RoundedCornerShape(10.dp)
     Box(
@@ -802,7 +832,7 @@ internal fun ProjectTile(project: Project, cover: File?, modifier: Modifier) {
                 painterResource(iconRes(project.icon)),
                 contentDescription = null,
                 tint = Ds.MosaicosOscuros[project.paletteIndex() % Ds.MosaicosOscuros.size],
-                modifier = Modifier.size(if (ProjectIcon.normalize(project.icon) == ProjectIcon.WAVE) 34.dp else 29.dp)
+                modifier = Modifier.size(if (ProjectIcon.normalize(project.icon) == ProjectIcon.WAVE) waveSize else symbolSize)
             )
         }
     }
@@ -823,7 +853,7 @@ private object CoverCache {
 
 @Composable
 internal fun rememberCoverBitmap(file: File?, maxSide: Int = 256): ImageBitmap? {
-    val key = file?.let { "${it.path}:${it.lastModified()}:$maxSide" }
+    val key = file?.let { "${it.path}:$maxSide" }
     val cached = key?.let { CoverCache.bitmaps.get(it) }
     val state = produceState(cached, key) {
         if (key == null || file == null) {
@@ -850,29 +880,34 @@ internal fun rememberCoverBitmap(file: File?, maxSide: Int = 256): ImageBitmap? 
 }
 
 @Composable
-private fun ProjectMeta(project: Project) {
+private fun ProjectMeta(project: Project, metrics: CardMetrics) {
     val count = project.tracks.size
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clipToBounds(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Icon(painterResource(R.drawable.ds_layers), contentDescription = null, tint = Ds.Tenue, modifier = Modifier.size(15.dp))
-        MetaText("$count ${if (count == 1) "Pista" else "Pistas"}", Modifier.padding(start = 6.dp))
-        MetaDivider()
+        MetaText("$count ${if (count == 1) "Pista" else "Pistas"}", metrics.meta, Modifier.padding(start = 5.dp))
+        MetaDivider(metrics.metaGap)
         Icon(painterResource(R.drawable.ds_note), contentDescription = null, tint = Ds.Tenue, modifier = Modifier.size(15.dp))
-        MetaText("${project.bpm.roundToInt()} BPM", Modifier.padding(start = 6.dp))
-        MetaDivider()
-        MetaText("${project.beatsPerBar}/4", Modifier)
+        MetaText("${project.bpm.roundToInt()} BPM", metrics.meta, Modifier.padding(start = 5.dp))
+        MetaDivider(metrics.metaGap)
+        MetaText("${project.beatsPerBar}/4", metrics.meta, Modifier)
     }
 }
 
 @Composable
-private fun MetaText(text: String, modifier: Modifier) {
-    Text(text, style = ds(12.5.sp, FontWeight.Normal, Ds.Tenue), maxLines = 1, softWrap = false, modifier = modifier)
+private fun MetaText(text: String, size: TextUnit, modifier: Modifier) {
+    Text(text, style = ds(size, FontWeight.Normal, Ds.Tenue), maxLines = 1, softWrap = false, modifier = modifier)
 }
 
 @Composable
-private fun MetaDivider() {
+private fun MetaDivider(gap: Dp) {
     Box(
         Modifier
-            .padding(horizontal = 10.dp)
+            .padding(horizontal = gap)
             .width(1.dp)
             .height(14.dp)
             .background(Color(0x2EFFFFFF))

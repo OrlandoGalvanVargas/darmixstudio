@@ -66,8 +66,8 @@ Java_com_darmix_darmixstudio_audio_NativeEngine_stop(JNIEnv *, jobject) {
 
 JNIEXPORT jboolean JNICALL
 Java_com_darmix_darmixstudio_audio_NativeEngine_beginRecording(JNIEnv *env, jobject, jstring path, jlong fromFrame,
-                                                               jlong countInFrames) {
-    return engine().beginRecording(toString(env, path), fromFrame, countInFrames) ? JNI_TRUE : JNI_FALSE;
+                                                               jlong countInFrames, jboolean countClicks) {
+    return engine().beginRecording(toString(env, path), fromFrame, countInFrames, countClicks == JNI_TRUE) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jdoubleArray JNICALL
@@ -369,7 +369,70 @@ Java_com_darmix_darmixstudio_audio_NativeEngine_hasOctave(JNIEnv *, jobject, jin
 
 JNIEXPORT jint JNICALL
 Java_com_darmix_darmixstudio_audio_NativeEngine_effectsVersion(JNIEnv *, jobject) {
-    return 10;
+    return 12;
+}
+
+JNIEXPORT void JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_setTrackHole(JNIEnv *, jobject, jint id, jlong from, jlong to) {
+    engine().setTrackHole(id, from < 0 && to < 0 ? INT64_MIN : static_cast<int64_t>(from), static_cast<int64_t>(to));
+}
+
+JNIEXPORT void JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_stopPreview(JNIEnv *, jobject) {
+    engine().stopPreview();
+}
+
+JNIEXPORT void JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_playPreview(JNIEnv *env, jobject, jfloatArray samples) {
+    if (samples == nullptr) return;
+    const jsize count = env->GetArrayLength(samples);
+    if (count <= 0) return;
+    std::vector<float> buffer(static_cast<size_t>(count));
+    env->GetFloatArrayRegion(samples, 0, count, buffer.data());
+    engine().playPreview(std::move(buffer));
+}
+
+JNIEXPORT jfloatArray JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_renderDrumPreview(JNIEnv *env, jobject, jint sampleRate, jint kit,
+                                                                  jlongArray frames, jintArray notes, jintArray velocities,
+                                                                  jlong length, jlong fadeFrames) {
+    if (frames == nullptr || notes == nullptr || velocities == nullptr || length <= 0 || sampleRate <= 0) return nullptr;
+    const jsize count = env->GetArrayLength(frames);
+    if (env->GetArrayLength(notes) != count || env->GetArrayLength(velocities) != count) return nullptr;
+    std::vector<jlong> f(static_cast<size_t>(count));
+    std::vector<jint> n(static_cast<size_t>(count));
+    std::vector<jint> v(static_cast<size_t>(count));
+    if (count > 0) {
+        env->GetLongArrayRegion(frames, 0, count, f.data());
+        env->GetIntArrayRegion(notes, 0, count, n.data());
+        env->GetIntArrayRegion(velocities, 0, count, v.data());
+    }
+    std::vector<DrumHit> hits(static_cast<size_t>(count));
+    for (jsize i = 0; i < count; ++i) hits[static_cast<size_t>(i)] = {f[static_cast<size_t>(i)], n[static_cast<size_t>(i)], v[static_cast<size_t>(i)]};
+    std::vector<float> left;
+    std::vector<float> right;
+    const size_t frameCount = static_cast<size_t>(length);
+    if (!SoundBank::shared().renderDrums(hits, kit, sampleRate, frameCount, left, right)) return nullptr;
+    std::vector<float> mono(frameCount);
+    for (size_t i = 0; i < frameCount; ++i) mono[i] = 0.5f * (left[i] + right[i]);
+    const double loudness = integratedLoudness(mono.data(), mono.data(), frameCount, sampleRate);
+    float gain = 1.0f;
+    if (loudness > -70.0) gain = static_cast<float>(std::pow(10.0, (-20.0 - loudness) / 20.0));
+    gain = std::clamp(gain, 0.05f, 30.0f);
+    float peak = 0.0f;
+    for (float x : mono) peak = std::max(peak, std::fabs(x * gain));
+    if (peak > 0.89f) gain *= 0.89f / peak;
+    const size_t fade = std::min(frameCount, static_cast<size_t>(std::max<jlong>(0, fadeFrames)));
+    for (size_t i = 0; i < frameCount; ++i) {
+        float g = gain;
+        const size_t remaining = frameCount - i;
+        if (remaining <= fade) g *= static_cast<float>(remaining) / static_cast<float>(fade + 1);
+        mono[i] *= g;
+    }
+    jfloatArray result = env->NewFloatArray(static_cast<jsize>(frameCount));
+    if (result == nullptr) return nullptr;
+    env->SetFloatArrayRegion(result, 0, static_cast<jsize>(frameCount), mono.data());
+    return result;
 }
 
 JNIEXPORT jboolean JNICALL

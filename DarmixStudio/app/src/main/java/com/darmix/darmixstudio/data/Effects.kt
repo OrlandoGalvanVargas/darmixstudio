@@ -1,4 +1,4 @@
-    package com.darmix.darmixstudio.data
+package com.darmix.darmixstudio.data
 
 import kotlinx.serialization.Serializable
 import kotlin.math.ln
@@ -172,16 +172,6 @@ data class TrackEffects(
             vocalComp,
             vocalLevelDb
         )
-    }
-
-    fun withKind(kind: Int): TrackEffects {
-        if (kind == this.kind) return this
-        return when (kind) {
-            KIND_VOCAL -> copy(vocalMode = true, voiceMode = false, bassMode = false, gate = false, compressor = false, style = EffectStyle.CUSTOM)
-            KIND_VOICE -> copy(vocalMode = false, voiceMode = true, bassMode = false, gate = false, compressor = false, style = EffectStyle.CUSTOM)
-            KIND_BASS -> copy(vocalMode = false, voiceMode = false, bassMode = true, style = EffectStyle.CUSTOM)
-            else -> copy(vocalMode = false, voiceMode = false, bassMode = false, style = EffectStyle.CUSTOM)
-        }
     }
 
     fun withVoice(type: Int): TrackEffects {
@@ -507,8 +497,8 @@ object Voices {
         VoiceInfo(TrackEffects.VOICE_CLARINET, FAMILY_WINDS, "Clarinete", "Clarinete solista, cálido en el registro grave.", mono = true),
         VoiceInfo(TrackEffects.VOICE_FLUTE, FAMILY_WINDS, "Flauta", "Flauta traversa una octava arriba, en su registro natural.", mono = true),
         VoiceInfo(TrackEffects.VOICE_PAN_FLUTE, FAMILY_WINDS, "Flauta de pan", "Flauta de caña con mucho aire, como la zampoña andina.", mono = true),
-        VoiceInfo(TrackEffects.VOICE_CHOIR, FAMILY_SYNTH, "Coro", "Coro mixto cantando «ah»."),
-        VoiceInfo(TrackEffects.VOICE_OOHS, FAMILY_SYNTH, "Voces «uh»", "Voces suaves con la boca cerrada, para fondos."),
+        VoiceInfo(TrackEffects.VOICE_CHOIR, FAMILY_SYNTH, "Coro", "Coro mixto cantando sobre la vocal a."),
+        VoiceInfo(TrackEffects.VOICE_OOHS, FAMILY_SYNTH, "Voces en u", "Voces suaves con la boca cerrada, para fondos."),
         VoiceInfo(TrackEffects.VOICE_SQUARE_LEAD, FAMILY_SYNTH, "Lead de sintetizador", "Onda cuadrada de sintetizador analógico para melodías.", mono = true),
         VoiceInfo(TrackEffects.VOICE_WARM_PAD, FAMILY_SYNTH, "Pad cálido", "Colchón de sintetizador lento y envolvente."),
         VoiceInfo(TrackEffects.VOICE_POLYSYNTH, FAMILY_SYNTH, "Sintetizador polifónico", "Sintetizador de los 80 para acordes con brillo."),

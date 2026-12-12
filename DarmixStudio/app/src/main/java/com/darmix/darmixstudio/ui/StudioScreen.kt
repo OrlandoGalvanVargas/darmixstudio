@@ -310,9 +310,7 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                     onViewChange = setView,
                     onFit = { viewLength = 0L; viewStart = fullStart },
                     onLoopEnabled = viewModel::setLoopEnabled,
-                    onLoopStart = viewModel::setLoopStartHere,
-                    onLoopEnd = viewModel::setLoopEndHere,
-                    onSnap = viewModel::toggleSnap
+                    onLoopRange = viewModel::setLoopRange
                 )
             }
             if (project.tracks.isEmpty()) {
@@ -340,7 +338,6 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                     onNudge = { viewModel.nudgeTrack(track.id, it) },
                     onResetMix = { viewModel.resetTrackMix(track.id) },
                     onRename = { renamingTrack = track.id },
-                    onAdoptOffset = { viewModel.adoptTrackOffset(track.id) },
                     processing = track.id in ui.processingTracks,
                     onProcessingEnabled = { viewModel.setProcessingEnabled(track.id, it) },
                     onProcessingChange = { transform -> viewModel.updateProcessing(track.id, transform) },
@@ -350,9 +347,7 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                     tone = ToneControls(
                         projectReference = project.referenceTone,
                         analyzing = ui.analyzingReference,
-                        multipleTracks = project.tracks.size > 1,
-                        onReference = { uri -> viewModel.chooseReference(track.id, uri) },
-                        onApplyAll = { viewModel.applyToneToAll(track.id) }
+                        onReference = { uri -> viewModel.chooseReference(track.id, uri) }
                     ),
                     edit = EditControls(
                         onTrimStart = { viewModel.trimStartHere(track.id) },
@@ -362,10 +357,12 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                         onFadeOut = { viewModel.setFadeOut(track.id, it) },
                         onLoopTrack = { viewModel.loopTrack(track.id) },
                         onAutoTrim = { start, end -> viewModel.autoTrim(track.id, start, end) },
-                        punchRange = if (project.hasLoop) project.loopStart to project.loopEnd else null,
+                        punchRange = if (project.loopEnabled && project.hasLoop) project.loopStart to project.loopEnd else null,
                         punchEnabled = ui.engineReady && ui.recordingTrackId == null && meters.transport == NativeEngine.TRANSPORT_STOPPED,
                         onPunch = { viewModel.punchRecord(track.id) },
-                        onRetake = { viewModel.retakeTrack(track.id) }
+                        onRetake = { viewModel.retakeTrack(track.id) },
+                        cursor = ui.cursor,
+                        onRecordFromCursor = { viewModel.recordFromCursor(track.id) }
                     ),
                     effects = effectsSummary(track.effects, presets),
                     projectBpm = project.bpm,
@@ -412,7 +409,12 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                     drumsEditor = null
                     viewModel.saveDrums(drumTrack?.id, part)
                 },
-                onDismiss = { drumsEditor = null }
+                onDismiss = {
+                    viewModel.stopPreview()
+                    drumsEditor = null
+                },
+                onPreview = viewModel::previewDrums,
+                onStopPreview = viewModel::stopPreview
             )
         }
     }
@@ -501,11 +503,9 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
             preparingOctave = fxTrack.id in ui.preparingOctave,
             voiceProgress = ui.voiceProgress[fxTrack.id],
             vocalKey = ui.vocalKeys[fxTrack.id],
-            multipleTracks = project.tracks.size > 1,
             onPlay = viewModel::togglePlay,
             onChange = { transform -> viewModel.updateEffects(fxTrack.id, transform) },
             onStyle = { style -> viewModel.applyEffectStyle(fxTrack.id, style) },
-            onApplyAll = { viewModel.applyEffectsToAll(fxTrack.id) },
             presets = presets,
             onSavePreset = { name -> viewModel.saveEffectsPreset(fxTrack.id, name) },
             onApplyPreset = { preset -> viewModel.applyEffectsPreset(fxTrack.id, preset) },
@@ -811,7 +811,6 @@ private fun TrackSection(
     onNudge: (Double) -> Unit,
     onResetMix: () -> Unit,
     onRename: () -> Unit,
-    onAdoptOffset: () -> Unit,
     processing: Boolean,
     onProcessingEnabled: (Boolean) -> Unit,
     onProcessingChange: ((ProcessingSettings) -> ProcessingSettings) -> Unit,
@@ -834,7 +833,7 @@ private fun TrackSection(
             Column(Modifier.weight(1f)) {
                 Text(track.name, style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "Inicia en ${formatTime(track.startFrame, sampleRate)} · dura ${formatTime(track.lengthFrames, sampleRate)}",
+                    "Inicia en ${formatTime(track.visibleStart, sampleRate)} · dura ${formatTime(track.visibleEnd - track.visibleStart, sampleRate)}",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -851,7 +850,8 @@ private fun TrackSection(
             clipEnd = track.clipEnd,
             fadeIn = track.fadeInFrames,
             fadeOut = track.fadeOutFrames,
-            onSeek = onSeek
+            onSeek = onSeek,
+            audioStart = track.audioStart
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = track.mute, onClick = onMute, label = { Text("Silenciar") })
@@ -909,12 +909,19 @@ private fun TrackSection(
                         "${style?.name ?: "Ritmo"} · ${drums.bars} compases · ${drums.bpm.roundToInt()} BPM · desde el compás ${drums.startBar + 1}",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    if (drums.sticks && drums.startBar > 0) {
+                        Text(
+                            if (drums.sticksInTake) "Cuenta con baquetas en el compás ${drums.startBar}; al grabar desde ahí, la toma incluye las baquetas."
+                            else "Cuenta con baquetas en el compás ${drums.startBar}; al grabar desde ahí, la toma empieza cuando entra la batería.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
                 OutlinedButton(onClick = onEditDrums) { Text("Editar") }
             }
             if (kotlin.math.abs(drums.bpm - projectBpm) > 0.01f) {
                 Text(
-                    "El metrónomo está a ${projectBpm.roundToInt()} BPM y esta batería a ${drums.bpm.roundToInt()} BPM. Ábrela con «Editar» y elige el tempo del proyecto si quieres que coincidan.",
+                    "El metrónomo está a ${projectBpm.roundToInt()} BPM y esta batería a ${drums.bpm.roundToInt()} BPM. Ábrela con Editar y elige el tempo del proyecto si quieres que coincidan.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.tertiary
                 )
@@ -933,9 +940,6 @@ private fun TrackSection(
                 "Restablecer devuelve el volumen a 0 dB, el paneo al centro, la reverberación a 25 % y el ajuste manual a 0 ms.",
                 style = MaterialTheme.typography.bodySmall
             )
-            if (track.manualOffsetFrames != 0L) {
-                TextButton(onClick = onAdoptOffset) { Text("Usar este ajuste en futuras tomas") }
-            }
             EditPanel(track = track, sampleRate = sampleRate, edit = edit)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -969,14 +973,16 @@ private fun TempoSection(
     onCountIn: (Int) -> Unit,
     onClickGain: (Float) -> Unit
 ) {
+    val drumsSetTempo = project.tracks.any { it.drums != null }
+    val sticksCount = project.tracks.any { t -> t.drums?.let { Drums.leadFrames(it, project.sampleRate) > 0L } == true }
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Metrónomo", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
             Switch(checked = project.metronomeOn, onCheckedChange = { onToggleMetronome() })
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
-            OutlinedButton(onClick = { onBpm(project.bpm - 5f) }, contentPadding = CompactPadding) { Text("−5") }
-            OutlinedButton(onClick = { onBpm(project.bpm - 1f) }, contentPadding = CompactPadding) { Text("−1") }
+            OutlinedButton(onClick = { onBpm(project.bpm - 5f) }, enabled = !drumsSetTempo, contentPadding = CompactPadding) { Text("−5") }
+            OutlinedButton(onClick = { onBpm(project.bpm - 1f) }, enabled = !drumsSetTempo, contentPadding = CompactPadding) { Text("−1") }
             Text(
                 "${project.bpm.roundToInt()} BPM",
                 style = MaterialTheme.typography.titleMedium,
@@ -984,20 +990,42 @@ private fun TempoSection(
                     .align(Alignment.CenterVertically)
                     .padding(horizontal = 4.dp)
             )
-            OutlinedButton(onClick = { onBpm(project.bpm + 1f) }, contentPadding = CompactPadding) { Text("+1") }
-            OutlinedButton(onClick = { onBpm(project.bpm + 5f) }, contentPadding = CompactPadding) { Text("+5") }
+            OutlinedButton(onClick = { onBpm(project.bpm + 1f) }, enabled = !drumsSetTempo, contentPadding = CompactPadding) { Text("+1") }
+            OutlinedButton(onClick = { onBpm(project.bpm + 5f) }, enabled = !drumsSetTempo, contentPadding = CompactPadding) { Text("+5") }
+        }
+        if (drumsSetTempo) {
+            Text(
+                "El tempo y el compás los marca la batería. Para cambiarlos usa Editar en su tarjeta; todas las baterías se ajustan juntas.",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
         Text("Compás", style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(2, 3, 4, 6).forEach { beats ->
-                FilterChip(selected = project.beatsPerBar == beats, onClick = { onBeats(beats) }, label = { Text("$beats/4") })
+                FilterChip(
+                    selected = project.beatsPerBar == beats,
+                    onClick = { onBeats(beats) },
+                    enabled = !drumsSetTempo || project.beatsPerBar == beats,
+                    label = { Text("$beats/4") }
+                )
             }
         }
         Text("Cuenta previa al grabar", style = MaterialTheme.typography.labelMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(0 to "Sin cuenta", 1 to "1 compás", 2 to "2 compases").forEach { (bars, label) ->
-                FilterChip(selected = project.countInBars == bars, onClick = { onCountIn(bars) }, label = { Text(label) })
+                FilterChip(
+                    selected = project.countInBars == bars,
+                    onClick = { onCountIn(bars) },
+                    enabled = !sticksCount || bars == 0,
+                    label = { Text(label) }
+                )
             }
+        }
+        if (sticksCount) {
+            Text(
+                "La batería cuenta con baquetas antes de entrar, así que la cuenta del metrónomo queda apagada. Para usarla, desactiva la cuenta con baquetas en la batería.",
+                style = MaterialTheme.typography.bodySmall
+            )
         }
         Text("Volumen del clic", style = MaterialTheme.typography.labelMedium)
         StepSlider(value = project.metronomeGain, onValueChange = onClickGain, valueRange = 0f..1f)
@@ -1456,9 +1484,6 @@ private fun SoundPanel(
             onChange { it.copy(silenceDb = value) }
         }
     }
-    if (tone.multipleTracks) {
-        TextButton(onClick = tone.onApplyAll) { Text("Usar este tono en todas las pistas") }
-    }
 
     Text("Ecualización", style = MaterialTheme.typography.labelLarge)
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1509,7 +1534,9 @@ private class EditControls(
     val punchRange: Pair<Long, Long>?,
     val punchEnabled: Boolean,
     val onPunch: () -> Unit,
-    val onRetake: () -> Unit
+    val onRetake: () -> Unit,
+    val cursor: Long,
+    val onRecordFromCursor: () -> Unit
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1524,9 +1551,7 @@ private fun TimelineSection(
     onViewChange: (TimelineView) -> Unit,
     onFit: () -> Unit,
     onLoopEnabled: (Boolean) -> Unit,
-    onLoopStart: () -> Unit,
-    onLoopEnd: () -> Unit,
-    onSnap: () -> Unit
+    onLoopRange: (Long, Long) -> Unit
 ) {
     SectionCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1547,7 +1572,8 @@ private fun TimelineSection(
             loopStart = project.loopStart,
             loopEnd = project.loopEnd,
             onSeek = onSeek,
-            onViewChange = onViewChange
+            onViewChange = onViewChange,
+            onLoopChange = onLoopRange
         )
         Text(
             "Toca para mover el cursor. Pellizca para acercar y arrastra para desplazarte.",
@@ -1565,23 +1591,21 @@ private fun TimelineSection(
             OutlinedButton(onClick = onFit, contentPadding = CompactPadding) { Text("Ver todo") }
             FilterChip(selected = follow, onClick = onFollow, label = { Text("Seguir reproducción") })
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Bucle", style = MaterialTheme.typography.labelLarge)
-                val detail = if (project.hasLoop) {
-                    val bars = (project.loopEnd - project.loopStart) / project.barFrames
-                    "${formatTime(project.loopStart, project.sampleRate)} – ${formatTime(project.loopEnd, project.sampleRate)} · ${"%.1f".format(bars)} compases"
-                } else {
-                    "Repite una sección mientras ensayas o revisas la mezcla"
+        if (project.tracks.isNotEmpty()) {
+            val loopOn = project.loopEnabled && project.hasLoop
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Bucle", style = MaterialTheme.typography.labelLarge)
+                    val detail = if (loopOn) {
+                        val bars = (project.loopEnd - project.loopStart) / project.barFrames
+                        "${formatTime(project.loopStart, project.sampleRate)} – ${formatTime(project.loopEnd, project.sampleRate)} · ${"%.1f".format(bars)} compases. Arrastra los extremos azules para ajustarlo."
+                    } else {
+                        "Repite una sección mientras ensayas o revisas la mezcla"
+                    }
+                    Text(detail, style = MaterialTheme.typography.bodySmall)
                 }
-                Text(detail, style = MaterialTheme.typography.bodySmall)
+                Switch(checked = loopOn, onCheckedChange = onLoopEnabled)
             }
-            Switch(checked = project.loopEnabled && project.hasLoop, onCheckedChange = onLoopEnabled)
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onLoopStart, contentPadding = CompactPadding) { Text("Inicio del bucle aquí") }
-            OutlinedButton(onClick = onLoopEnd, contentPadding = CompactPadding) { Text("Fin del bucle aquí") }
-            FilterChip(selected = project.snapToGrid, onClick = onSnap, label = { Text("Ajustar a tiempos") })
         }
     }
 }
@@ -1600,7 +1624,7 @@ private fun EditPanel(track: TrackModel, sampleRate: Int, edit: EditControls, re
     )
     Text("Recorte automático", style = MaterialTheme.typography.labelLarge)
     Text(
-        "Detecta dónde empieza la primera nota y dónde termina de sonar la última, y quita el silencio o ruido de antes y después. Cada botón se aplica al momento; el resultado se ve arriba en «Se escucha de…» y en la forma de onda.",
+        "Detecta dónde empieza la primera nota y dónde termina de sonar la última, y quita el silencio o ruido de antes y después. Cada botón se aplica al momento; el resultado se ve arriba, en el rango que se escucha, y en la forma de onda.",
         style = MaterialTheme.typography.bodySmall
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1624,14 +1648,22 @@ private fun EditPanel(track: TrackModel, sampleRate: Int, edit: EditControls, re
     val punch = edit.punchRange
     Text(
         if (punch != null) {
-            "Reemplaza solo ${formatTime(punch.first, sampleRate)} – ${formatTime(punch.second, sampleRate)} (la región del bucle). " +
-                "La grabación arranca dos compases antes para que entres a tiempo, escuchas la pista hasta el punto de entrada y se detiene sola al terminar la sección."
+            "Reemplaza solo ${formatTime(punch.first, sampleRate)} – ${formatTime(punch.second, sampleRate)}, la región del bucle. " +
+                "Arranca dos compases antes para que entres a tiempo: la toma anterior se corta en seco al llegar a la sección y vuelve a sonar en cuanto termina. " +
+                "Presiona detener cuando quieras terminar."
         } else {
-            "Marca la sección con el bucle en la línea de tiempo para regrabar solo esa parte de la pista."
+            "Activa el bucle y arrastra sus extremos para marcar la sección que quieres regrabar."
         },
         style = MaterialTheme.typography.bodySmall
     )
     OutlinedButton(onClick = edit.onPunch, enabled = punch != null && edit.punchEnabled) { Text("Regrabar sección") }
+    Text("Grabar desde el cursor", style = MaterialTheme.typography.labelLarge)
+    Text(
+        "Graba sobre esta pista a partir de ${formatTime(edit.cursor, sampleRate)}, la posición del cursor rojo. Sirve para regrabar desde ese punto o para seguir grabando después del final. " +
+            "Lo anterior al cursor se conserva y lo que grabes reemplaza a la toma desde ahí hasta donde detengas.",
+        style = MaterialTheme.typography.bodySmall
+    )
+    OutlinedButton(onClick = edit.onRecordFromCursor, enabled = edit.punchEnabled) { Text("Grabar desde aquí") }
     var confirmRetake by rememberSaveable(track.id) { mutableStateOf(false) }
     Text("Regrabar toda la pista", style = MaterialTheme.typography.labelLarge)
     Text(
@@ -1643,11 +1675,11 @@ private fun EditPanel(track: TrackModel, sampleRate: Int, edit: EditControls, re
     if (confirmRetake) {
         AlertDialog(
             onDismissRequest = { confirmRetake = false },
-            title = { Text("Regrabar «${track.name}»") },
+            title = { Text("Regrabar ${track.name}") },
             text = {
                 Text(
-                    "Mientras grabas, esta pista no se escucha; las demás sí. Presiona «Terminar toma» al acabar. " +
-                        "Si no te convence el resultado, «Deshacer» recupera la toma anterior."
+                    "Mientras grabas, esta pista no se escucha; las demás sí. Presiona Terminar toma al acabar. " +
+                        "Si no te convence el resultado, Deshacer recupera la toma anterior."
                 )
             },
             confirmButton = {
@@ -1671,9 +1703,7 @@ private fun snapFade(value: Float): Float = if (value < 10f) 0f else (value / 10
 private class ToneControls(
     val projectReference: ReferenceTone?,
     val analyzing: Boolean,
-    val multipleTracks: Boolean,
-    val onReference: (Uri) -> Unit,
-    val onApplyAll: () -> Unit
+    val onReference: (Uri) -> Unit
 )
 
 @Composable

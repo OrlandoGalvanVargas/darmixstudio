@@ -19,7 +19,6 @@ enum class EqPreset(
 
     companion object {
         const val CUSTOM = "personalizado"
-        fun fromId(id: String): EqPreset? = entries.firstOrNull { it.id == id }
     }
 }
 
@@ -152,11 +151,12 @@ data class TrackModel(
     val activeFileName: String
         get() = if (processing.enabled && processedUpToDate) processedFileName!! else fileName
     val endFrame: Long get() = startFrame + lengthFrames
-    val clipStart: Long get() = trimStartFrames.coerceIn(0L, lengthFrames)
+    val audioStart: Long get() = prerollFrames.coerceIn(0L, lengthFrames)
+    val clipStart: Long get() = maxOf(trimStartFrames, audioStart).coerceIn(0L, lengthFrames)
     val clipEnd: Long get() = if (trimEndFrames < 0) lengthFrames else trimEndFrames.coerceIn(clipStart, lengthFrames)
     val visibleStart: Long get() = startFrame + clipStart
     val visibleEnd: Long get() = startFrame + clipEnd
-    val trimmed: Boolean get() = clipStart > 0 || clipEnd < lengthFrames
+    val trimmed: Boolean get() = clipStart > audioStart || clipEnd < lengthFrames
     val linearGain: Float get() = 10f.pow(gainDb / 20f)
     val manualOffsetFrames: Long get() = startFrame - measuredStartFrame - appliedCorrectionFrames
     val retakeFrom: Long get() = maxOf(0L, startFrame + prerollFrames)
@@ -179,7 +179,6 @@ data class Project(
     val loopEnabled: Boolean = false,
     val loopStart: Long = 0,
     val loopEnd: Long = 0,
-    val snapToGrid: Boolean = true,
     val tuningId: String = "estandar",
     val customTuning: List<Int>? = null,
     val nextTrackId: Int = 1,
@@ -209,11 +208,6 @@ data class Project(
     val hasLoop: Boolean get() = loopEnd - loopStart >= sampleRate / 10
     val barFrames: Double get() = beatFrames * beatsPerBar
     val effectsTailSeconds: Float get() = tracks.maxOfOrNull { it.effects.tailSeconds(bpm) } ?: 0f
-
-    fun snap(frame: Long): Long {
-        if (!snapToGrid || beatFrames <= 0.0) return frame
-        return (Math.round(frame / beatFrames) * beatFrames).toLong()
-    }
 }
 
 object ProjectIcon {

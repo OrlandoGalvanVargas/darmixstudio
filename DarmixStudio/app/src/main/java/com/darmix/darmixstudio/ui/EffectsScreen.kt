@@ -21,20 +21,24 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -261,11 +265,9 @@ fun EffectsDialog(
     preparingOctave: Boolean,
     voiceProgress: Float?,
     vocalKey: List<Int>?,
-    multipleTracks: Boolean,
     onPlay: () -> Unit,
     onChange: ((TrackEffects) -> TrackEffects) -> Unit,
     onStyle: (EffectStyle) -> Unit,
-    onApplyAll: () -> Unit,
     presets: List<EffectPreset>,
     onSavePreset: (String) -> Unit,
     onApplyPreset: (EffectPreset) -> Unit,
@@ -274,6 +276,12 @@ fun EffectsDialog(
     onDismiss: () -> Unit
 ) {
     val fx = track.effects
+    var tab by rememberSaveable(track.id) { mutableStateOf(if (fx.hasAny) fx.kind else -1) }
+    var naturalPicked by rememberSaveable(track.id) { mutableStateOf(false) }
+    LaunchedEffect(fx.kind, fx.hasAny) {
+        if (fx.hasAny) tab = fx.kind
+    }
+    val showing = tab >= 0 && tab == fx.kind
     var saving by rememberSaveable { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
@@ -332,7 +340,15 @@ fun EffectsDialog(
             AlertDialog(
                 onDismissRequest = { deleting = null },
                 title = { Text("Eliminar ajuste") },
-                text = { Text("Se eliminará «${preset.name}». Las pistas que ya lo usan conservan sus efectos.") },
+                text = {
+                    Text(
+                        buildAnnotatedString {
+                            append("Se eliminará ")
+                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(preset.name) }
+                            append(". Las pistas que ya lo usan conservan sus efectos.")
+                        }
+                    )
+                },
                 confirmButton = {
                     TextButton(onClick = {
                         onDeletePreset(id)
@@ -374,7 +390,7 @@ fun EffectsDialog(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    FxCard {
+                    if (fx.hasAny) FxCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("Efectos activos", style = MaterialTheme.typography.titleMedium)
@@ -389,11 +405,16 @@ fun EffectsDialog(
 
                     FxCard {
                         Text("Instrumento", style = MaterialTheme.typography.titleMedium)
-                        Chips(kindNames, fx.kind) { v -> onChange { it.withKind(v) } }
-                        when (fx.kind) {
+                        Chips(kindNames, tab) { v -> tab = v }
+                        when (tab) {
+                            -1 -> Note("Elige el tipo de efecto para esta pista. Nada cambia en el sonido hasta que escojas un estilo o un ajuste.")
                             TrackEffects.KIND_BASS -> Note("Toca la línea de bajo en las cuerdas 6.ª a 3.ª, en las mismas posiciones que en un bajo: el resultado sonará en su registro real, una octava abajo.")
                             TrackEffects.KIND_VOCAL -> Note("Para pistas de voz: afina las notas, aclara la voz, controla las eses y empareja el volumen.")
                             TrackEffects.KIND_VOICE -> Note("Se reconocen las notas que tocaste y las interpreta otro instrumento grabado nota por nota: piano, cuerdas, metales, maderas, guitarras, bajos y más.")
+                        }
+                        if (tab >= 0 && !showing && fx.hasAny) {
+                            val applied = kindNames.first { it.first == fx.kind }.second.lowercase()
+                            Note("La pista conserva sus efectos de $applied hasta que elijas un estilo o un ajuste de este tipo.")
                         }
                     }
 
@@ -406,7 +427,7 @@ fun EffectsDialog(
                             }
                         }
                         if (presets.isEmpty()) {
-                            Note("Cuando tengas una configuración que te guste, toca «Guardar ajuste» arriba. Quedará aquí para aplicarla con un toque en otras pistas y proyectos.")
+                            Note("Cuando tengas una configuración que te guste, toca Guardar ajuste arriba. Quedará aquí para aplicarla con un toque en otras pistas y proyectos.")
                         } else if (managing) {
                             presets.forEach { preset ->
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -434,30 +455,40 @@ fun EffectsDialog(
                         }
                     }
 
-                    FxCard {
+                    if (tab >= 0) FxCard {
                         Text("Estilos", style = MaterialTheme.typography.titleMedium)
                         Text(
                             "Puntos de partida inspirados en guitarras, equipos y discos concretos. Después puedes ajustar cada módulo.",
                             style = MaterialTheme.typography.bodySmall
                         )
-                        val current = EffectStyle.find(fx.style)?.takeIf { it.kind == fx.kind }
-                        val categories = EffectStyle.categoriesFor(fx.kind)
-                        var chosen by rememberSaveable(track.id, fx.kind) { mutableStateOf(current?.category ?: categories.first()) }
+                        val current = EffectStyle.find(fx.style)?.takeIf {
+                            it.kind == tab && showing && (it.id != EffectStyle.NATURAL || naturalPicked)
+                        }
+                        val categories = EffectStyle.categoriesFor(tab)
+                        var chosen by rememberSaveable(track.id, tab) { mutableStateOf(current?.category ?: categories.first()) }
                         val category = if (chosen in categories) chosen else categories.first()
                         Chips(categories.mapIndexed { i, c -> i to c }, categories.indexOf(category)) { i ->
                             chosen = categories[i]
                         }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            EffectStyle.all.filter { it.category == category && it.kind == fx.kind }.forEach { style ->
-                                FilterChip(selected = fx.style == style.id, onClick = { onStyle(style) }, label = { Text(style.name) })
+                            EffectStyle.all.filter { it.category == category && it.kind == tab }.forEach { style ->
+                                FilterChip(
+                                    selected = current?.id == style.id,
+                                    onClick = {
+                                        naturalPicked = style.id == EffectStyle.NATURAL
+                                        onStyle(style)
+                                    },
+                                    label = { Text(style.name) }
+                                )
                             }
-                            if (fx.style == EffectStyle.CUSTOM) {
+                            if (showing && fx.style == EffectStyle.CUSTOM) {
                                 FilterChip(selected = true, onClick = {}, label = { Text("Personalizado") })
                             }
                         }
                         current?.let { Text(it.description, style = MaterialTheme.typography.bodySmall) }
                     }
 
+                    if (showing) {
                     if (fx.vocalMode) {
                     FxCard {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -512,7 +543,7 @@ fun EffectsDialog(
                         FxSlider("Volumen", "%+.1f dB".format(fx.vocalLevelDb), fx.vocalLevelDb, -12f..12f) { v ->
                             onChange { it.copy(vocalLevelDb = if (kotlin.math.abs(v) < 0.25f) 0f else v).custom() }
                         }
-                        Note("Deja activada «Limpieza y ecualización» en la pista: quita el ruido de fondo y el eco del cuarto antes de esta cadena.")
+                        Note("Deja activada la limpieza y ecualización de la pista: quita el ruido de fondo y el eco del cuarto antes de esta cadena.")
                     }
                     } else if (fx.voiceMode) {
                     FxCard {
@@ -767,11 +798,6 @@ fun EffectsDialog(
                         }
                     }
 
-                    if (multipleTracks) {
-                        OutlinedButton(onClick = onApplyAll, modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-                            Text("Usar estos efectos en todas las pistas")
-                        }
-                    }
                     Note(
                         when (fx.kind) {
                             TrackEffects.KIND_VOCAL -> "Orden de la cadena: afinación automática, filtro de graves, ecualización de voz, control de eses, compresión, modulación y eco. La reverberación del proyecto se suma al final."
@@ -780,6 +806,7 @@ fun EffectsDialog(
                             else -> "Orden de la cadena: guitarra, puerta de ruido, compresor, pedal, amplificador, modulación y eco. La reverberación del proyecto se suma al final."
                         }
                     )
+                    }
                 }
             }
         }

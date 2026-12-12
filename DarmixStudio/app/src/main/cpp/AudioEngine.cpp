@@ -236,9 +236,10 @@ void AudioEngine::onStreamError(oboe::Result) {
     }).detach();
 }
 
-void AudioEngine::issueCommand(int32_t command, int64_t frame, int64_t countInEnd) {
+void AudioEngine::issueCommand(int32_t command, int64_t frame, int64_t countInEnd, int64_t countInStart) {
     mCommandFrame.store(frame, std::memory_order_relaxed);
     mCommandCountInEnd.store(countInEnd, std::memory_order_relaxed);
+    mCommandCountInStart.store(countInStart, std::memory_order_relaxed);
     mCommand.store(command, std::memory_order_release);
 }
 
@@ -259,7 +260,7 @@ void AudioEngine::stop() {
     issueCommand(kCmdStop, 0, INT64_MIN);
 }
 
-bool AudioEngine::beginRecording(const std::string &path, int64_t fromFrame, int64_t countInFrames) {
+bool AudioEngine::beginRecording(const std::string &path, int64_t fromFrame, int64_t countInFrames, bool countClicks) {
     std::lock_guard<std::mutex> recordLock(mRecordMutex);
     if (!mStreamsActive.load(std::memory_order_acquire)) return false;
     if (mWriterThread.joinable()) return false;
@@ -276,7 +277,8 @@ bool AudioEngine::beginRecording(const std::string &path, int64_t fromFrame, int
     mWriterThread = std::thread(&AudioEngine::writerLoop, this);
 
     const int64_t countIn = std::max<int64_t>(0, countInFrames);
-    issueCommand(kCmdRecord, fromFrame - countIn, countIn > 0 ? fromFrame : INT64_MIN);
+    const bool clicks = countClicks && countIn > 0;
+    issueCommand(kCmdRecord, fromFrame - countIn, clicks ? fromFrame : INT64_MIN, clicks ? fromFrame - countIn : INT64_MIN);
     return true;
 }
 
@@ -748,6 +750,41 @@ void AudioEngine::setTrackEdit(int32_t id, int64_t trimStart, int64_t trimEnd, i
     it->second->fadeOut.store(std::max<int64_t>(0, fadeOut), std::memory_order_release);
 }
 
+void AudioEngine::setTrackHole(int32_t id, int64_t from, int64_t to) {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    auto it = mTracks.find(id);
+    if (it == mTracks.end()) return;
+    const bool valid = from != INT64_MIN && to > from;
+    it->second->holeEnd.store(valid ? to : INT64_MIN, std::memory_order_release);
+    it->second->holeStart.store(valid ? from : INT64_MIN, std::memory_order_release);
+}
+
+void AudioEngine::playPreview(std::vector<float> &&samples) {
+    auto clip = std::make_shared<PreviewClip>();
+    clip->samples = std::move(samples);
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    mPreviewSerial = mPreviewSerial == UINT32_MAX ? 1 : mPreviewSerial + 1;
+    clip->serial = mPreviewSerial;
+    mPreview.store(clip.get(), std::memory_order_release);
+    Retired r;
+    r.epoch = mCallbackEpoch.load(std::memory_order_acquire);
+    r.preview = std::move(mPreviewOwner);
+    mRetired.push_back(std::move(r));
+    mPreviewOwner = std::move(clip);
+    collectGarbageLocked(false);
+}
+
+void AudioEngine::stopPreview() {
+    std::lock_guard<std::mutex> lock(mControlMutex);
+    if (!mPreviewOwner) return;
+    mPreview.store(nullptr, std::memory_order_release);
+    Retired r;
+    r.epoch = mCallbackEpoch.load(std::memory_order_acquire);
+    r.preview = std::move(mPreviewOwner);
+    mRetired.push_back(std::move(r));
+    collectGarbageLocked(false);
+}
+
 void AudioEngine::setLoop(bool enabled, int64_t start, int64_t end) {
     const bool valid = enabled && start >= 0 && end - start >= mSampleRate / 10;
     mLoopEnabled.store(false, std::memory_order_release);
@@ -847,18 +884,22 @@ void AudioEngine::setMasterGain(float gain) {
 void AudioEngine::renderMetronome(float *left, float *right, int64_t pos, int32_t numFrames) {
     const bool enabled = mMetronomeEnabled.load(std::memory_order_acquire);
     const int64_t countInEnd = mCountInEnd.load(std::memory_order_acquire);
+    const int64_t countInStart = mCountInStart.load(std::memory_order_acquire);
     if (!enabled && pos >= countInEnd) return;
     const double sr = static_cast<double>(mSampleRate);
     const double beatLength = sr * 60.0 / static_cast<double>(mMetronomeBpm.load(std::memory_order_acquire));
     const int64_t beatsPerBar = mMetronomeBeatsPerBar.load(std::memory_order_acquire);
-    const float gain = mMetronomeGain.load(std::memory_order_acquire);
+    const float clickGain = mMetronomeGain.load(std::memory_order_acquire);
+    const float countGain = std::max(clickGain, 0.35f);
     const double clickLength = 0.035 * sr;
     const double decay = 0.005 * sr;
 
     for (int32_t i = 0; i < numFrames; ++i) {
         const int64_t frame = pos + i;
         if (!enabled && frame >= countInEnd) break;
-        const double f = static_cast<double>(frame);
+        const bool counting = frame < countInEnd && countInStart != INT64_MIN && frame >= countInStart;
+        const float gain = counting ? countGain : clickGain;
+        const double f = static_cast<double>(counting ? frame - countInStart : frame);
         const double beat = std::floor(f / beatLength);
         const double phase = f - beat * beatLength;
         if (phase >= clickLength) continue;
@@ -883,6 +924,7 @@ oboe::DataCallbackResult AudioEngine::renderOutput(float *out, int32_t numFrames
         mPosition.store(frame, std::memory_order_release);
         mTimelineDelta.store(frame - mOutFramesCounter.load(std::memory_order_relaxed), std::memory_order_release);
         mCountInEnd.store(mCommandCountInEnd.load(std::memory_order_relaxed), std::memory_order_release);
+        mCountInStart.store(mCommandCountInStart.load(std::memory_order_relaxed), std::memory_order_release);
         if (command == kCmdRecord) {
             int32_t expected = kRecArmed;
             mRecState.compare_exchange_strong(expected, kRecActive, std::memory_order_acq_rel);
@@ -893,8 +935,15 @@ oboe::DataCallbackResult AudioEngine::renderOutput(float *out, int32_t numFrames
     } else if (command == kCmdStop) {
         mTransport.store(kStopped, std::memory_order_release);
         mCountInEnd.store(INT64_MIN, std::memory_order_release);
+        mCountInStart.store(INT64_MIN, std::memory_order_release);
         int32_t rec = mRecState.load(std::memory_order_acquire);
         if (rec == kRecArmed || rec == kRecActive) mRecState.store(kRecStopping, std::memory_order_release);
+    }
+
+    PreviewClip *preview = mPreview.load(std::memory_order_acquire);
+    if (preview != nullptr && preview->serial != mPreviewApplied) {
+        mPreviewApplied = preview->serial;
+        mPreviewPosition = 0;
     }
 
     int32_t offset = 0;
@@ -1031,6 +1080,16 @@ oboe::DataCallbackResult AudioEngine::renderOutput(float *out, int32_t numFrames
                 left[i] += rl * reverbReturn;
                 right[i] += rr * reverbReturn;
             }
+        }
+
+        if (preview != nullptr && mPreviewPosition < preview->samples.size()) {
+            const size_t count = std::min<size_t>(static_cast<size_t>(frames), preview->samples.size() - mPreviewPosition);
+            const float *clip = preview->samples.data() + mPreviewPosition;
+            for (size_t i = 0; i < count; ++i) {
+                left[i] += clip[i];
+                right[i] += clip[i];
+            }
+            mPreviewPosition += count;
         }
 
         const bool toneOn = mToneEnabled.load(std::memory_order_relaxed);

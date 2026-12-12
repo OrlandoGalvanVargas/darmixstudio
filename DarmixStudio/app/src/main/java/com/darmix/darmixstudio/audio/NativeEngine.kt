@@ -12,7 +12,7 @@ object NativeEngine {
     external fun close()
     external fun play(fromFrame: Long)
     external fun stop()
-    external fun beginRecording(path: String, fromFrame: Long, countInFrames: Long): Boolean
+    external fun beginRecording(path: String, fromFrame: Long, countInFrames: Long, countClicks: Boolean): Boolean
     external fun finishRecording(): DoubleArray
     external fun recordingPending(): Boolean
     external fun addTrack(id: Int, path: String, startFrame: Long): Boolean
@@ -22,6 +22,10 @@ object NativeEngine {
     external fun setReverb(type: Int, returnLevel: Float)
     external fun setTrackStart(id: Int, startFrame: Long)
     external fun setTrackEdit(id: Int, trimStart: Long, trimEnd: Long, fadeIn: Long, fadeOut: Long)
+    external fun setTrackHole(id: Int, from: Long, to: Long)
+    external fun renderDrumPreview(sampleRate: Int, kit: Int, frames: LongArray, notes: IntArray, velocities: IntArray, length: Long, fadeFrames: Long): FloatArray?
+    external fun playPreview(samples: FloatArray)
+    external fun stopPreview()
     external fun setLoop(enabled: Boolean, start: Long, end: Long)
     external fun setTrackEffects(id: Int, values: FloatArray)
     external fun prepareOctave(id: Int): Boolean
@@ -78,7 +82,7 @@ object NativeEngine {
         stemPaths: Array<String>
     ): DoubleArray
 
-    const val EFFECTS_VERSION = 10
+    const val EFFECTS_VERSION = 12
     const val TRANSPORT_STOPPED = 0
     const val TRANSPORT_PLAYING = 1
     const val TRANSPORT_RECORDING = 2

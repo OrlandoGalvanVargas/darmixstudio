@@ -208,13 +208,13 @@ internal fun ProjectOptionsPopup(
     ) {
         AnimatedVisibility(
             visibleState = state,
-            enter = fadeIn(tween(150)) + scaleIn(
-                animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
-                initialScale = 0.55f,
+            enter = fadeIn(tween(90)) + scaleIn(
+                animationSpec = tween(150, easing = FastOutSlowInEasing),
+                initialScale = 0.7f,
                 transformOrigin = TransformOrigin(1f, 0.5f)
             ),
-            exit = fadeOut(tween(130)) + scaleOut(
-                animationSpec = tween(150),
+            exit = fadeOut(tween(100)) + scaleOut(
+                animationSpec = tween(110),
                 targetScale = 0.7f,
                 transformOrigin = TransformOrigin(1f, 0.5f)
             )
@@ -222,7 +222,7 @@ internal fun ProjectOptionsPopup(
             val pill = RoundedCornerShape(50)
             val appear = List(4) { index ->
                 transition.animateFloat(
-                    transitionSpec = { tween(durationMillis = 220, delayMillis = if (targetState == EnterExitState.Visible) 40 * (3 - index) else 0) },
+                    transitionSpec = { tween(durationMillis = 140, delayMillis = if (targetState == EnterExitState.Visible) 18 * (3 - index) else 0) },
                     label = "item$index"
                 ) { if (it == EnterExitState.Visible) 1f else 0f }
             }
@@ -257,7 +257,6 @@ private fun OptionItem(
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     var active by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
     val lit = pressed || active
     val shift = with(LocalDensity.current) { 18.dp.toPx() }
     val spec = tween<Color>(if (lit) 90 else 260)
@@ -313,10 +312,7 @@ private fun OptionItem(
                 role = Role.Button,
                 onClick = {
                     active = true
-                    scope.launch {
-                        delay(150)
-                        onClick()
-                    }
+                    onClick()
                 }
             )
             .padding(vertical = 2.dp),

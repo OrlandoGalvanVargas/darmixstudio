@@ -15,6 +15,7 @@ data class DrumPart(
     val crashStart: Boolean = true,
     val ending: Boolean = true,
     val sticks: Boolean = false,
+    val sticksInTake: Boolean = false,
     val kit: Int = -1,
     val seed: Int = 1
 )
@@ -109,37 +110,37 @@ object Drums {
 
     val styles: List<DrumStyle> = listOf(
         DrumStyle(
-            "something", CATEGORY_BEATLES, "Balada de Abbey Road", "«Something», The Beatles",
+            "something", CATEGORY_BEATLES, "Balada de Abbey Road", "Something, de The Beatles",
             "Balada lenta con hi-hat suave, bombo que anticipa el tercer tiempo y remates de toms al cerrar cada frase.",
             66f, 4, 1, 8f, 6, DrumFill.TOMS,
             listOf(listOf("H:o.g.o.g.o.g.o.g.", "K:X.......X.o.....", "S:....x.......x..."))
         ),
         DrumStyle(
-            "face", CATEGORY_BEATLES, "Escobillas country", "«I've Just Seen a Face», The Beatles",
+            "face", CATEGORY_BEATLES, "Escobillas country", "I've Just Seen a Face, de The Beatles",
             "Solo tarola con escobillas en corcheas, acentuada en 2 y 4, con maracas: el acompañamiento acústico y rápido de 1965.",
             120f, 4, 40, 5f, 6, DrumFill.BRUSH,
             listOf(listOf("S:o.o.X.o.o.o.X.o.", "M:x.o.x.o.x.o.x.o."))
         ),
         DrumStyle(
-            "getback", CATEGORY_BEATLES, "Redoble galopante", "«Get Back», The Beatles",
+            "getback", CATEGORY_BEATLES, "Redoble galopante", "Get Back, de The Beatles",
             "Tarola continua que galopa con dobles en semicorchea, acentos en 2 y 4 y bombo firme en 1 y 3.",
             125f, 4, 0, 6f, 6, DrumFill.SNARE_SIXTEENTHS,
             listOf(listOf("S:o.ooX.ooo.ooX.oo", "K:X.......X.......", "P:....x.......x..."))
         ),
         DrumStyle(
-            "darling", CATEGORY_BEATLES, "Doo-wop en 12/8", "«Oh! Darling», The Beatles",
+            "darling", CATEGORY_BEATLES, "Doo-wop en 12/8", "Oh! Darling, de The Beatles",
             "Balada de rhythm and blues en tresillos: hi-hat en los doce tiempos, tarola en 2 y 4 y remates en tresillo.",
             58f, 3, 1, 9f, 6, DrumFill.TOMS_TRIPLET,
             listOf(listOf("H:xooxooxooxoo", "K:X.....x.o...", "S:...X.....X.."))
         ),
         DrumStyle(
-            "sunshine", CATEGORY_CLASSIC, "Toms tribales", "«Sunshine of Your Love», Cream",
+            "sunshine", CATEGORY_CLASSIC, "Toms tribales", "Sunshine of Your Love, de Cream",
             "El acento cae en 1 y 3 sobre el tom de piso y el bombo, en lugar del golpe habitual en 2 y 4.",
             116f, 4, 0, 6f, 6, DrumFill.TOMS,
             listOf(listOf("T3:X.......X.......", "K:X.......X.......", "T2:....o.......o...", "P:....x.......x..."))
         ),
         DrumStyle(
-            "rocknroll", CATEGORY_CLASSIC, "Rock and roll de los 70", "«Rock and Roll», Led Zeppelin",
+            "rocknroll", CATEGORY_CLASSIC, "Rock and roll de los 70", "Rock and Roll, de Led Zeppelin",
             "Corcheas rápidas en el hi-hat, bombo sincopado, tarola potente y platillo marcando cada par de compases.",
             170f, 4, 16, 5f, 6, DrumFill.SNARE_SIXTEENTHS,
             listOf(
@@ -148,25 +149,25 @@ object Drums {
             )
         ),
         DrumStyle(
-            "cadabra", CATEGORY_CLASSIC, "Hard rock setentero", "«Sabbra Cadabra», Black Sabbath",
+            "cadabra", CATEGORY_CLASSIC, "Hard rock setentero", "Sabbra Cadabra, de Black Sabbath",
             "Batería rápida y suelta con raíz de jazz: hi-hat abierto a medias, bombo empujando y notas fantasma en la tarola.",
             164f, 4, 16, 7f, 7, DrumFill.TOMS,
             listOf(listOf("H:x.o.x.o.x.o.x.o.", "K:X.....X.X.x.....", "S:....X..g....X..g"))
         ),
         DrumStyle(
-            "schizoid", CATEGORY_CLASSIC, "Heavy progresivo", "«21st Century Schizoid Man», King Crimson",
+            "schizoid", CATEGORY_CLASSIC, "Heavy progresivo", "21st Century Schizoid Man, de King Crimson",
             "Ride con ataque de jazz sobre un bombo sincopado y pesado, con espacio para remates largos.",
             112f, 4, 0, 6f, 6, DrumFill.TOMS,
             listOf(listOf("R:x.o.x.o.x.o.x.o.", "K:X..x..x...X.....", "S:....X..g....X..."))
         ),
         DrumStyle(
-            "explain", CATEGORY_INDIE, "Garage neoyorquino", "«Hard to Explain», The Strokes",
+            "explain", CATEGORY_INDIE, "Garage neoyorquino", "Hard to Explain, de The Strokes",
             "Seco y exacto como una caja de ritmos: corcheas parejas en el hi-hat y tarola corta, sin variaciones de dinámica.",
             165f, 4, 0, 0f, 0, DrumFill.SNARE_EIGHTHS,
             listOf(listOf("H:x.x.x.x.x.x.x.x.", "K:X.....x.X.......", "S:....X.......X..."))
         ),
         DrumStyle(
-            "someday", CATEGORY_INDIE, "Indie de los 2000", "«Someday», The Strokes",
+            "someday", CATEGORY_INDIE, "Indie de los 2000", "Someday, de The Strokes",
             "Rock de corcheas relajado con acentos en el hi-hat, bombo con anticipaciones y hi-hat abierto al final de cada frase.",
             106f, 4, 8, 6f, 6, DrumFill.TOMS,
             listOf(
@@ -208,6 +209,12 @@ object Drums {
     fun kitName(program: Int): String = kits.firstOrNull { it.program == program }?.name ?: "Estándar"
 
     fun barFrames(bpm: Float, sampleRate: Int, style: DrumStyle): Double = sampleRate * 60.0 / bpm * style.beatsPerBar
+
+    fun leadFrames(part: DrumPart, sampleRate: Int): Long {
+        val style = find(part.style) ?: return 0L
+        if (!part.sticks || part.startBar <= 0) return 0L
+        return (sampleRate * 60.0 / part.bpm / style.stepsPerBeat * style.stepsPerBar).roundToLong()
+    }
 
     private fun parse(line: String, steps: Int): Pair<Int, IntArray>? {
         val split = line.indexOf(':')
@@ -260,8 +267,7 @@ object Drums {
         val bars = part.bars.coerceIn(1, 999)
         val steps = style.stepsPerBar
         val stepFrames = sampleRate * 60.0 / part.bpm / style.stepsPerBeat
-        val barFrames = stepFrames * steps
-        val lead = if (part.sticks && part.startBar > 0) barFrames.roundToLong() else 0L
+        val lead = leadFrames(part, sampleRate)
         val random = Random(part.seed * 7919 + part.startBar * 31 + style.id.hashCode())
         val hits = mutableListOf<Triple<Long, Int, Int>>()
         val ride = setOf(CLOSED_HAT, OPEN_HAT, RIDE, PEDAL_HAT)

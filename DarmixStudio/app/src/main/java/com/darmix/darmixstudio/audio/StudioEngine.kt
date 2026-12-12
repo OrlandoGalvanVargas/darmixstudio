@@ -226,12 +226,6 @@ class StudioEngine(context: Context, private val calibration: CalibrationStore) 
         if (restarts != lastRestartCount) lastRestartCount = restarts
     }
 
-    fun saveCalibration(correctionFrames: Long) {
-        val key = _status.value.routeKey
-        if (key.isNotEmpty()) calibration.save(key, correctionFrames)
-        refreshStatus()
-    }
-
     fun adjustCalibration(deltaFrames: Long) {
         val key = _status.value.routeKey
         if (key.isEmpty()) return

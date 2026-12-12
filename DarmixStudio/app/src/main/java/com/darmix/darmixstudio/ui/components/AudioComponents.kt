@@ -2,6 +2,8 @@ package com.darmix.darmixstudio.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
@@ -12,15 +14,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
@@ -66,7 +73,8 @@ fun TrackWaveform(
     fadeIn: Long,
     fadeOut: Long,
     onSeek: (Long) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    audioStart: Long = 0L
 ) {
     val waveColor = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
     val background = MaterialTheme.colorScheme.surfaceVariant
@@ -94,6 +102,7 @@ fun TrackWaveform(
         val x0 = xOf(trackStart)
         val x1 = xOf(trackStart + trackLength)
         val c0 = xOf(trackStart + clipStart)
+        val hiddenUntil = xOf(trackStart + audioStart)
         val c1 = xOf(trackStart + clipEnd)
         val left = max(0f, c0)
         val right = min(size.width, c1)
@@ -112,7 +121,7 @@ fun TrackWaveform(
                 val endIndex = min(peaks.size, i + step)
                 for (j in i until endIndex) p = max(p, peaks[j])
                 val x = x0 + i * bucketWidth
-                if (x in 0f..size.width) {
+                if (x in 0f..size.width && x >= hiddenUntil) {
                     val inside = x >= c0 && x <= c1
                     val color = if (inside) waveColor else waveColor.copy(alpha = 0.25f)
                     val h = (p.coerceIn(0f, 1f) * mid).coerceAtLeast(0.5f)
@@ -146,7 +155,8 @@ fun TimelineRuler(
     loopEnd: Long,
     onSeek: (Long) -> Unit,
     onViewChange: (TimelineView) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLoopChange: ((Long, Long) -> Unit)? = null
 ) {
     val measurer = rememberTextMeasurer()
     val lineColor = MaterialTheme.colorScheme.outline
@@ -158,6 +168,18 @@ fun TimelineRuler(
     val currentView by rememberUpdatedState(view)
     val currentSeek by rememberUpdatedState(onSeek)
     val currentChange by rememberUpdatedState(onViewChange)
+    val currentLoopChange by rememberUpdatedState(onLoopChange)
+    val currentLoop by rememberUpdatedState(Triple(loopActive, loopStart, loopEnd))
+    val currentBeat by rememberUpdatedState(beatFrames)
+    val minimumLoop = (sampleRate / 10).toLong().coerceAtLeast(1L)
+    val density = LocalDensity.current
+    val handleSlop = with(density) { 24.dp.toPx() }
+    val snapDistance = with(density) { 10.dp.toPx() }
+    val handleWidth = with(density) { 3.dp.toPx() }
+    val gripWidth = with(density) { 10.dp.toPx() }
+    val gripHeight = with(density) { 14.dp.toPx() }
+    var dragStart by remember { mutableStateOf<Long?>(null) }
+    var dragEnd by remember { mutableStateOf<Long?>(null) }
     Canvas(
         modifier
             .fillMaxWidth()
@@ -183,19 +205,70 @@ fun TimelineRuler(
                     currentSeek(v.start + (ratio * v.length).toLong())
                 }
             }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val (active, initialStart, initialEnd) = currentLoop
+                    val commit = currentLoopChange
+                    val v = currentView
+                    if (!active || commit == null || size.width <= 0 || v.length <= 0L) return@awaitEachGesture
+                    val framesPerPx = v.length.toDouble() / size.width
+                    fun xOf(frame: Long): Float = ((frame - v.start) / framesPerPx).toFloat()
+                    val toStart = abs(down.position.x - xOf(initialStart))
+                    val toEnd = abs(down.position.x - xOf(initialEnd))
+                    val handle = when {
+                        toStart <= handleSlop && toStart <= toEnd -> 0
+                        toEnd <= handleSlop -> 1
+                        else -> -1
+                    }
+                    if (handle < 0) return@awaitEachGesture
+                    down.consume()
+                    var start = initialStart
+                    var end = initialEnd
+                    dragStart = start
+                    dragEnd = end
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            break
+                        }
+                        change.consume()
+                        var frame = (v.start + change.position.x * framesPerPx).toLong()
+                        val beat = currentBeat
+                        if (beat > 0.0) {
+                            val snapped = (Math.round(frame / beat) * beat).toLong()
+                            if (abs(snapped - frame) / framesPerPx <= snapDistance) frame = snapped
+                        }
+                        if (handle == 0) start = frame.coerceIn(0L, maxOf(0L, end - minimumLoop)) else end = frame.coerceAtLeast(start + minimumLoop)
+                        dragStart = start
+                        dragEnd = end
+                    }
+                    dragStart = null
+                    dragEnd = null
+                    if (start != initialStart || end != initialEnd) commit(start, end)
+                }
+            }
     ) {
         if (view.length <= 0L) return@Canvas
         val pxPerFrame = size.width / view.length.toFloat()
         fun xOf(frame: Double): Float = ((frame - view.start) * pxPerFrame).toFloat()
 
-        if (loopEnd > loopStart) {
-            val a = max(0f, xOf(loopStart.toDouble()))
-            val b = min(size.width, xOf(loopEnd.toDouble()))
-            val alpha = if (loopActive) 0.22f else 0.08f
-            if (b > a) drawRect(loopColor.copy(alpha = alpha), topLeft = Offset(a, 0f), size = Size(b - a, size.height))
-            listOf(xOf(loopStart.toDouble()), xOf(loopEnd.toDouble())).forEach { x ->
-                if (x in 0f..size.width) {
-                    drawLine(loopColor.copy(alpha = if (loopActive) 1f else 0.4f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 3f)
+        val shownStart = dragStart ?: loopStart
+        val shownEnd = dragEnd ?: loopEnd
+        if (loopActive && shownEnd > shownStart) {
+            val a = max(0f, xOf(shownStart.toDouble()))
+            val b = min(size.width, xOf(shownEnd.toDouble()))
+            if (b > a) drawRect(loopColor.copy(alpha = 0.22f), topLeft = Offset(a, 0f), size = Size(b - a, size.height))
+            listOf(xOf(shownStart.toDouble()), xOf(shownEnd.toDouble())).forEach { x ->
+                if (x in -gripWidth..size.width + gripWidth) {
+                    drawLine(loopColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = handleWidth)
+                    drawRect(
+                        loopColor,
+                        topLeft = Offset(x - gripWidth / 2f, size.height - gripHeight),
+                        size = Size(gripWidth, gripHeight)
+                    )
                 }
             }
         }

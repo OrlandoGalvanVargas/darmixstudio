@@ -67,12 +67,7 @@ class ProjectsViewModel(private val app: DarmixStudioApp) : ViewModel() {
         viewModelScope.launch {
             val target = CoverImages.newPendingFile(app)
             val ok = withContext(Dispatchers.IO) { CoverImages.prepare(app, uri, target) }
-            if (ok) {
-                onResult(target)
-            } else {
-                onResult(null)
-                notify(Notice("Imagen no compatible", "Elige otra imagen de tu teléfono", kind = NoticeKind.ERROR))
-            }
+            onResult(if (ok) target else null)
         }
     }
 
