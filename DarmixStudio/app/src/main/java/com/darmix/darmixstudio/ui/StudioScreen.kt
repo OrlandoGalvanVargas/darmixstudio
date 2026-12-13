@@ -1,59 +1,37 @@
 package com.darmix.darmixstudio.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.fadeIn
-import androidx.compose.material3.SwitchDefaults
-import java.io.File
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
-import com.darmix.darmixstudio.ui.components.TrackSlider
-import com.darmix.darmixstudio.audio.ExportedFile
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.animation.core.animateFloatAsState
-import android.media.MediaPlayer
-import android.media.AudioAttributes
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.runtime.State
-import com.darmix.darmixstudio.audio.CalibrationAnalyzer
-import kotlin.math.ceil
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.material3.RadioButton
-import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.border
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -80,6 +58,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -93,13 +75,17 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -107,6 +93,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -120,27 +107,41 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.darmix.darmixstudio.R
+import com.darmix.darmixstudio.audio.CalibrationAnalyzer
 import com.darmix.darmixstudio.audio.EngineStatus
 import com.darmix.darmixstudio.audio.ExportOptions
+import com.darmix.darmixstudio.audio.ExportedFile
 import com.darmix.darmixstudio.audio.NativeEngine
 import com.darmix.darmixstudio.data.Drums
 import com.darmix.darmixstudio.data.EqPreset
@@ -151,7 +152,12 @@ import com.darmix.darmixstudio.data.ReferenceTone
 import com.darmix.darmixstudio.data.TrackModel
 import com.darmix.darmixstudio.ui.components.StepSlider
 import com.darmix.darmixstudio.ui.components.TimelineView
+import com.darmix.darmixstudio.ui.components.TrackSlider
+import java.io.File
+import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -163,17 +169,74 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
     val context = LocalContext.current
     val view = LocalView.current
 
-    val permissions = remember {
-        buildList {
+    val permissionPrefs = remember { context.getSharedPreferences("permissions", Context.MODE_PRIVATE) }
+    val activity = remember(context) { context.findActivity() }
+    val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val granted = result[Manifest.permission.RECORD_AUDIO] == true ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val blocked = !granted && activity?.let {
+            !ActivityCompat.shouldShowRequestPermissionRationale(it, Manifest.permission.RECORD_AUDIO)
+        } == true && permissionPrefs.getBoolean(MIC_ASKED, false)
+        permissionPrefs.edit().putBoolean(MIC_ASKED, true).apply()
+        viewModel.onPermissions(granted, blocked)
+    }
+    val requestPermissions: () -> Unit = {
+        val wanted = buildList {
             add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) add(Manifest.permission.BLUETOOTH_CONNECT)
-        }.toTypedArray()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                !permissionPrefs.getBoolean(NOTIFICATIONS_ASKED, false)
+            ) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+                permissionPrefs.edit().putBoolean(NOTIFICATIONS_ASKED, true).apply()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED &&
+                !permissionPrefs.getBoolean(BLUETOOTH_ASKED, false) &&
+                bluetoothAudioConnected(context)
+            ) {
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+                permissionPrefs.edit().putBoolean(BLUETOOTH_ASKED, true).apply()
+            }
+        }
+        micLauncher.launch(wanted.toTypedArray())
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        viewModel.onPermissions(result[Manifest.permission.RECORD_AUDIO] == true)
+    val openAppSettings: () -> Unit = {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
     }
-    LaunchedEffect(Unit) { launcher.launch(permissions) }
+    val askMicrophone: () -> Unit = {
+        if (viewModel.ui.value.permissionBlocked) openAppSettings() else requestPermissions()
+    }
+    LaunchedEffect(Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            viewModel.onPermissions(true)
+            val extra = buildList {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                    !permissionPrefs.getBoolean(NOTIFICATIONS_ASKED, false)
+                ) {
+                    add(Manifest.permission.POST_NOTIFICATIONS)
+                    permissionPrefs.edit().putBoolean(NOTIFICATIONS_ASKED, true).apply()
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED &&
+                    !permissionPrefs.getBoolean(BLUETOOTH_ASKED, false) &&
+                    bluetoothAudioConnected(context)
+                ) {
+                    add(Manifest.permission.BLUETOOTH_CONNECT)
+                    permissionPrefs.edit().putBoolean(BLUETOOTH_ASKED, true).apply()
+                }
+            }
+            if (extra.isNotEmpty()) micLauncher.launch(extra.toTypedArray())
+        } else {
+            requestPermissions()
+        }
+    }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         viewModel.refreshBatteryState()
         if (viewModel.ui.value.permissionDenied &&
@@ -275,6 +338,7 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
     val exportState = ui.export
     var exportShared by remember(exportState is ExportState.Done) { mutableStateOf(false) }
     var confirmExportClose by remember { mutableStateOf(false) }
+    var duplicatingTrack by rememberSaveable { mutableStateOf<Int?>(null) }
     val closeExport: () -> Unit = {
         val done = ui.export as? ExportState.Done
         if (done != null && done.savedTo == null && !exportShared && !done.saving) confirmExportClose = true
@@ -312,11 +376,18 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                     val layout = transportLayout(maxWidth)
                     val loopOn = project.loopEnabled && project.hasLoop
                     val tiles = listOf(
-                        TileEntry(R.drawable.st_fork, "Afinador", "Afinador", !busy && idle) { showTuner = true },
+                        TileEntry(R.drawable.st_fork, "Afinador", "Afinador", !busy && idle) {
+                            if (ui.permissionDenied) {
+                                askMicrophone()
+                            } else {
+                                showTuner = true
+                            }
+                        },
                         TileEntry(R.drawable.st_metronome, "Metrónomo", "Metrónomo y tempo", true) { panel = PANEL_TEMPO },
                         TileEntry(R.drawable.st_drum, "Batería", "Agregar batería", !busy && !ui.drumsBusy && idle) { drumsEditor = 0 },
                         TileEntry(R.drawable.st_note, "Canción", "Importar canción", !busy && ui.songImport == null && idle, R.drawable.st_song_add) {
-                            songPicker.launch(arrayOf("audio/*"))
+                            runCatching { songPicker.launch(arrayOf("audio/*")) }
+                                .onFailure { viewModel.showMessage("No hay una app de archivos disponible.") }
                         }
                     )
                     val menu = buildList {
@@ -351,12 +422,9 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                         QuickTiles(tiles.take(tileCount))
                         if (ui.permissionDenied) {
                             PermissionBanner(
-                                onGrant = { launcher.launch(permissions) },
-                                onSettings = {
-                                    context.startActivity(
-                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
-                                    )
-                                }
+                                blocked = ui.permissionBlocked,
+                                onGrant = requestPermissions,
+                                onSettings = openAppSettings
                             )
                         }
                         if (busy) {
@@ -382,6 +450,7 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                             onSeek = { frame -> if (!busy) viewModel.seek(frame) },
                             onLoopRange = { start, end -> if (!busy) viewModel.setLoopRange(start, end) },
                             onOpenTrack = { id -> if (!busy) detailTrack = id },
+                            onDuplicateTrack = { id -> if (!busy) duplicatingTrack = id },
                             onMute = viewModel::toggleMute,
                             onSolo = viewModel::toggleSolo,
                             onMoveTrack = { id, delta -> if (!busy) viewModel.moveTrack(id, delta) },
@@ -397,12 +466,12 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                             layout = layout,
                             recording = busy,
                             playEnabled = ui.engineReady && idle && !busy && (project.tracks.isNotEmpty() || !stopped),
-                            recordEnabled = ui.engineReady && idle && stopped,
+                            recordEnabled = (ui.engineReady || ui.permissionDenied) && idle && stopped,
                             canUndo = ui.canUndo && !busy,
                             canRedo = ui.canRedo && !busy,
                             onStart = { viewModel.seek(0L) },
                             onPlay = viewModel::togglePlay,
-                            onRecord = viewModel::toggleRecord,
+                            onRecord = { if (ui.permissionDenied) askMicrophone() else viewModel.toggleRecord() },
                             onUndo = viewModel::undo,
                             onRedo = viewModel::redo
                         )
@@ -642,7 +711,10 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                 state = exportState,
                 sampleRate = project?.sampleRate ?: 48000,
                 onClose = closeExport,
-                onSave = { folderPicker.launch(viewModel.lastExportFolder) },
+                onSave = {
+                    runCatching { folderPicker.launch(viewModel.lastExportFolder) }
+                        .onFailure { viewModel.showMessage("No hay una app de archivos disponible. Usa Compartir.") }
+                },
                 onShare = { files ->
                     exportShared = true
                     shareFiles(context, files.map { it.uri })
@@ -706,6 +778,34 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
                 onDeletePreset = { id -> viewModel.deleteEffectsPreset(id) },
                 onDismiss = { effectsTrack = null }
             )
+        }
+        duplicatingTrack?.let { id ->
+            val source = project?.tracks?.firstOrNull { it.id == id }
+            if (source == null) {
+                LaunchedEffect(id) { duplicatingTrack = null }
+            } else {
+                StudioDialog(
+                    title = "Duplicar pista",
+                    onDismiss = { duplicatingTrack = null },
+                    confirm = {
+                        SheetButton("Duplicar", accent = true) {
+                            duplicatingTrack = null
+                            viewModel.duplicateTrack(id)
+                        }
+                    },
+                    dismiss = { SheetButton("Cancelar") { duplicatingTrack = null } }
+                ) {
+                    Text(
+                        buildAnnotatedString {
+                            append("Se creará una copia de ")
+                            withStyle(SpanStyle(color = St.Texto, fontWeight = FontWeight.SemiBold)) { append(source.name) }
+                            append(" con su audio, recortes, efectos y mezcla, en la misma posición.")
+                        },
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp
+                    )
+                }
+            }
         }
         if (confirmExportClose) {
             StudioDialog(
@@ -805,6 +905,26 @@ fun StudioScreen(viewModel: StudioViewModel, onBack: () -> Unit) {
 private const val PANEL_TEMPO = "tempo"
 private const val PANEL_MIX = "mezcla"
 private const val PANEL_AUDIO = "audio"
+private const val MIC_ASKED = "mic_asked"
+private const val NOTIFICATIONS_ASKED = "notifications_asked"
+private const val BLUETOOTH_ASKED = "bluetooth_asked"
+
+private fun Context.findActivity(): Activity? {
+    var current: Context? = this
+    while (current is ContextWrapper) {
+        if (current is Activity) return current
+        current = current.baseContext
+    }
+    return null
+}
+
+private fun bluetoothAudioConnected(context: Context): Boolean = runCatching {
+    val manager = context.getSystemService(AudioManager::class.java) ?: return@runCatching false
+    (manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS) + manager.getDevices(AudioManager.GET_DEVICES_INPUTS)).any {
+        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER))
+    }
+}.getOrDefault(false)
 private const val CALIBRATION_EARPHONE = 0
 private const val CALIBRATION_GUITAR = 1
 
@@ -2260,7 +2380,7 @@ private fun SoundSection(
                 FilterChip(
                     selected = false,
                     enabled = !tone.analyzing,
-                    onClick = { picker.launch(arrayOf("audio/*")) },
+                    onClick = { runCatching { picker.launch(arrayOf("audio/*")) } },
                     label = { Text(if (tone.analyzing) "Analizando…" else "Elegir audio…") }
                 )
             }

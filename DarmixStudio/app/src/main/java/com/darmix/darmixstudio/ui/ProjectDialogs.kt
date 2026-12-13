@@ -230,7 +230,11 @@ internal fun ProjectEditorDialog(
             }
         }
     }
-    val pick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val pick = {
+        runCatching { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            .onFailure { viewModel.pickerUnavailable() }
+        Unit
+    }
     val cancel = {
         viewModel.discardCover(pending)
         onDismiss()

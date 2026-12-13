@@ -79,6 +79,7 @@ data class StudioUiState(
     val loading: Boolean = true,
     val engineReady: Boolean = false,
     val permissionDenied: Boolean = false,
+    val permissionBlocked: Boolean = false,
     val cursor: Long = 0L,
     val recordingTrackId: Int? = null,
     val takeFrom: Long = 0L,
@@ -182,12 +183,12 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         }
     }
 
-    fun onPermissions(granted: Boolean) {
+    fun onPermissions(granted: Boolean, blocked: Boolean = false) {
         if (!granted) {
-            _ui.update { it.copy(permissionDenied = true) }
+            _ui.update { it.copy(permissionDenied = true, permissionBlocked = blocked) }
             return
         }
-        _ui.update { it.copy(permissionDenied = false) }
+        _ui.update { it.copy(permissionDenied = false, permissionBlocked = false) }
         if (engineOpened) return
         engineOpened = true
         viewModelScope.launch {
@@ -1708,6 +1709,61 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     }
 
     fun renameTrack(id: Int, name: String) = updateTrack(id) { it.copy(name = name.trim().ifEmpty { it.name }) }
+
+    fun duplicateTrack(id: Int) {
+        val p = project ?: return
+        if (pendingTake != null || isCalibrating || _ui.value.drumsBusy || _ui.value.recordingTrackId != null) return
+        val source = p.tracks.firstOrNull { it.id == id } ?: return
+        val newId = p.nextTrackId
+        val stamp = System.currentTimeMillis()
+        val dir = repository.takesDir(p.id)
+        viewModelScope.launch {
+            processingJobs[id]?.join()
+            val latest = project?.tracks?.firstOrNull { it.id == id } ?: return@launch
+            val created = mutableListOf<File>()
+            val copy = withContext(Dispatchers.IO) {
+                runCatching {
+                    fun clone(name: String, suffix: String): String {
+                        val original = File(dir, name)
+                        val extension = original.extension.ifEmpty { "wav" }
+                        val target = File(dir, "dup_${newId}_${stamp}$suffix.$extension")
+                        original.copyTo(target, overwrite = true)
+                        created += target
+                        return target.name
+                    }
+                    val main = clone(latest.fileName, "")
+                    val processed = latest.processedFileName?.takeIf { File(dir, it).exists() }?.let { clone(it, "_p") }
+                    latest.copy(
+                        id = newId,
+                        name = duplicateName(latest.name, p.tracks.map { it.name }),
+                        fileName = main,
+                        processedFileName = processed,
+                        processedSignature = if (processed != null) latest.processedSignature else null,
+                        solo = false,
+                        createdAt = stamp
+                    )
+                }.getOrNull()
+            }
+            val loaded = copy != null && withContext(Dispatchers.IO) { engine.loadTrack(copy, dir) }
+            if (copy == null || !loaded) {
+                withContext(Dispatchers.IO) { created.forEach { it.delete() } }
+                _ui.update { it.copy(message = "No se pudo duplicar la pista.") }
+                return@launch
+            }
+            updateProject { proj -> proj.copy(nextTrackId = maxOf(proj.nextTrackId, newId + 1), tracks = proj.tracks + copy) }
+            project?.let { refreshPeaks(it) }
+            ensureOctaves()
+            _ui.update { it.copy(message = "${copy.name} creada.") }
+        }
+    }
+
+    private fun duplicateName(name: String, existing: List<String>): String {
+        val base = "$name (copia)"
+        if (base !in existing) return base
+        var index = 2
+        while ("$name (copia $index)" in existing) index++
+        return "$name (copia $index)"
+    }
 
     fun deleteTrack(id: Int) {
         val p = project ?: return

@@ -240,7 +240,11 @@ fun ProjectsScreen(viewModel: ProjectsViewModel, onOpen: (String) -> Unit) {
     }
     val busy = status.busy != null
     val onCreate = { creating = true }
-    val onRestore = { restoreLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/x-zip", "application/octet-stream")) }
+    val onRestore = {
+        runCatching { restoreLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/x-zip", "application/octet-stream")) }
+            .onFailure { viewModel.pickerUnavailable() }
+        Unit
+    }
     val listState = rememberLazyListState()
     val headerOffset = remember { mutableFloatStateOf(0f) }
     val now by produceState(System.currentTimeMillis()) {
@@ -299,7 +303,11 @@ fun ProjectsScreen(viewModel: ProjectsViewModel, onOpen: (String) -> Unit) {
                 onDuplicate = { viewModel.duplicate(it) },
                 onBackup = { project ->
                     backingUp = project.id
-                    backupLauncher.launch("${backupName(project.name)}.darmix.zip")
+                    runCatching { backupLauncher.launch("${backupName(project.name)}.darmix.zip") }
+                        .onFailure {
+                            backingUp = null
+                            viewModel.pickerUnavailable()
+                        }
                 },
                 onDelete = { deleting = it }
             )

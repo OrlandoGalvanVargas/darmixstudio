@@ -1,8 +1,16 @@
+import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.variant.BuiltArtifactsLoader
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
 }
+
+val releaseSigning: Properties? = rootProject.file("keystore.properties")
+    .takeIf { it.exists() }
+    ?.let { file -> Properties().apply { file.inputStream().use { load(it) } } }
 
 android {
     namespace = "com.darmix.darmixstudio"
@@ -37,10 +45,24 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            releaseSigning?.let { props ->
+                storeFile = rootProject.file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
             optimization {
                 enable = true
+            }
+            if (releaseSigning != null) {
+                signingConfig = signingConfigs.getByName("release")
             }
         }
     }
@@ -51,6 +73,42 @@ android {
     buildFeatures {
         compose = true
         prefab = true
+    }
+}
+
+abstract class ReleaseApkTask : DefaultTask() {
+    @get:InputFiles
+    abstract val apkFolder: DirectoryProperty
+
+    @get:Internal
+    abstract val loader: Property<BuiltArtifactsLoader>
+
+    @get:Input
+    abstract val fileName: Property<String>
+
+    @get:OutputDirectory
+    abstract val outputFolder: DirectoryProperty
+
+    @TaskAction
+    fun copyApk() {
+        val built = loader.get().load(apkFolder.get()) ?: throw GradleException("No se encontró el APK generado")
+        val source = File(built.elements.single().outputFile)
+        val target = outputFolder.get().asFile
+        target.listFiles()?.forEach { it.delete() }
+        source.copyTo(File(target, fileName.get()), overwrite = true)
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val output = variant.outputs.single()
+        val task = tasks.register<ReleaseApkTask>("darmixStudioReleaseApk") {
+            apkFolder.set(variant.artifacts.get(SingleArtifact.APK))
+            loader.set(variant.artifacts.getBuiltArtifactsLoader())
+            fileName.set(output.versionName.map { "DarmixStudio_v$it.apk" })
+            outputFolder.set(layout.buildDirectory.dir("outputs/darmixstudio"))
+        }
+        tasks.matching { it.name == "assembleRelease" }.configureEach { finalizedBy(task) }
     }
 }
 

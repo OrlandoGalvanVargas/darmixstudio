@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -187,6 +188,10 @@ class ProjectsViewModel(private val app: DarmixStudioApp) : ViewModel() {
         if (_status.value.cancellable) job?.cancel()
     }
 
+    fun pickerUnavailable() {
+        notify(Notice("No hay una app de archivos disponible", "Instala o activa un administrador de archivos", kind = NoticeKind.ERROR))
+    }
+
     fun dismissNotice(id: Long) {
         val current = _status.value
         if (current.notice?.id == id) _status.value = current.copy(notice = null)
@@ -200,9 +205,25 @@ class ProjectsViewModel(private val app: DarmixStudioApp) : ViewModel() {
 
     private fun finish(notice: Notice) {
         _status.value = ProjectsStatus(notice = notice)
+        expire(notice)
     }
 
     private fun notify(notice: Notice) {
         _status.value = _status.value.copy(notice = notice)
+        expire(notice)
+    }
+
+    private var noticeJob: Job? = null
+
+    private fun expire(notice: Notice) {
+        noticeJob?.cancel()
+        noticeJob = viewModelScope.launch {
+            delay(NOTICE_LIFETIME_MS)
+            dismissNotice(notice.id)
+        }
+    }
+
+    private companion object {
+        const val NOTICE_LIFETIME_MS = 2500L
     }
 }

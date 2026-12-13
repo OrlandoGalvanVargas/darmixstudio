@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -396,6 +397,7 @@ internal fun StudioTimeline(
     onSeek: (Long) -> Unit,
     onLoopRange: (Long, Long) -> Unit,
     onOpenTrack: (Int) -> Unit,
+    onDuplicateTrack: (Int) -> Unit,
     onMute: (Int) -> Unit,
     onSolo: (Int) -> Unit,
     onMoveTrack: (Int, Long) -> Unit,
@@ -492,6 +494,10 @@ internal fun StudioTimeline(
                             onOpen = {
                                 selectedTrack = null
                                 onOpenTrack(track.id)
+                            },
+                            onDuplicate = {
+                                selectedTrack = null
+                                onDuplicateTrack(track.id)
                             },
                             onMute = { onMute(track.id) },
                             onSolo = { onSolo(track.id) },
@@ -840,6 +846,7 @@ private fun TrackRow(
     offset: Long,
     beatFrames: Double,
     onOpen: () -> Unit,
+    onDuplicate: () -> Unit,
     onMute: () -> Unit,
     onSolo: () -> Unit,
     onSeek: (Long) -> Unit,
@@ -851,6 +858,7 @@ private fun TrackRow(
     onPan: (Float) -> Unit
 ) {
     val tint = if (dim && !selected) St.Gris else color
+    val haptics = LocalHapticFeedback.current
     Column(
         Modifier
             .padding(horizontal = 8.dp, vertical = 4.dp)
@@ -869,7 +877,15 @@ private fun TrackRow(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clickable(onClickLabel = "Abrir opciones de la pista", onClick = onOpen)
+                    .combinedClickable(
+                        onClickLabel = "Abrir opciones de la pista",
+                        onLongClickLabel = "Duplicar pista",
+                        onLongClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onDuplicate()
+                        },
+                        onClick = onOpen
+                    )
                     .padding(horizontal = 16.dp)
             ) {
                 Icon(painterResource(trackIcon(track)), contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
@@ -1243,7 +1259,7 @@ internal fun StudioMessage(text: String, onClose: () -> Unit, modifier: Modifier
 }
 
 @Composable
-internal fun PermissionBanner(onGrant: () -> Unit, onSettings: () -> Unit) {
+internal fun PermissionBanner(blocked: Boolean, onGrant: () -> Unit, onSettings: () -> Unit) {
     Column(
         modifier = Modifier
             .padding(start = StudioInset, end = StudioInset, top = 10.dp)
@@ -1252,10 +1268,22 @@ internal fun PermissionBanner(onGrant: () -> Unit, onSettings: () -> Unit) {
             .background(St.Superficie)
             .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 4.dp)
     ) {
-        Text("Se necesita el permiso de micrófono para grabar.", color = St.Texto, fontSize = 13.5.sp)
+        Text("Micrófono sin permiso", color = St.Texto, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        Text(
+            if (blocked) "El permiso quedó bloqueado. Actívalo en Ajustes › Permisos › Micrófono y vuelve a la app."
+            else "El estudio lo necesita para abrir el audio: sin él no es posible grabar, reproducir ni usar el afinador.",
+            color = St.Tenue,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            modifier = Modifier.padding(top = 2.dp, end = 8.dp)
+        )
         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-            TextButton(onClick = onSettings) { Text("Ajustes", color = St.Tenue) }
-            TextButton(onClick = onGrant) { Text("Conceder", color = St.Verde, fontWeight = FontWeight.SemiBold) }
+            if (blocked) {
+                TextButton(onClick = onSettings) { Text("Abrir ajustes", color = St.Verde, fontWeight = FontWeight.SemiBold) }
+            } else {
+                TextButton(onClick = onSettings) { Text("Ajustes", color = St.Tenue) }
+                TextButton(onClick = onGrant) { Text("Conceder", color = St.Verde, fontWeight = FontWeight.SemiBold) }
+            }
         }
     }
 }

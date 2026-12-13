@@ -2,6 +2,10 @@ package com.darmix.darmixstudio.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -396,7 +400,7 @@ fun EffectsPage(
 
             Column(section) {
                 SheetCard("Instrumento") {
-                    OptionGrid(kindNames, tab, if (narrow) 2 else 4) { v -> tab = v }
+                    OptionGrid(kindNames, tab, 4) { v -> tab = v }
                     when (tab) {
                         -1 -> SheetNote("Elige el tipo de efecto para esta pista. Nada cambia en el sonido hasta que escojas un estilo o un ajuste.")
                         TrackEffects.KIND_BASS -> SheetNote("Toca la línea de bajo en las cuerdas 6.ª a 3.ª, en las mismas posiciones que en un bajo: el resultado sonará en su registro real, una octava abajo.")
@@ -952,24 +956,38 @@ private fun Preparing(text: String) {
 
 @Composable
 private fun OptionGrid(options: List<Pair<Int, String>>, selected: Int, columns: Int, onSelect: (Int) -> Unit) {
-    val count = columns.coerceIn(1, maxOf(1, options.size))
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-        options.chunked(count).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
-                row.forEach { (value, label) ->
-                    OptionButton(
-                        text = label,
-                        selected = selected == value,
-                        enabled = true,
-                        modifier = Modifier.weight(1f).fillMaxHeight(),
-                        padding = 6.dp
-                    ) { onSelect(value) }
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val style = LocalTextStyle.current.merge(TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold))
+    val labels = options.joinToString("\u0000") { it.second }
+    val longest = remember(labels, style, density) {
+        options.maxOfOrNull { measurer.measure(it.second, style, maxLines = 1, softWrap = false).size.width } ?: 0
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val needed = with(density) { longest.toDp() } + 18.dp
+        val limit = columns.coerceIn(1, maxOf(1, options.size))
+        val fits = (limit downTo 1).firstOrNull { c -> (maxWidth - GRID_GAP * (c - 1)) / c >= needed } ?: 1
+        val count = if (fits > 2 && options.size > fits && options.size % fits == 1) fits - 1 else fits
+        Column(verticalArrangement = Arrangement.spacedBy(GRID_GAP), modifier = Modifier.fillMaxWidth()) {
+            options.chunked(count).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(GRID_GAP), modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                    row.forEach { (value, label) ->
+                        OptionButton(
+                            text = label,
+                            selected = selected == value,
+                            enabled = true,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            padding = 6.dp
+                        ) { onSelect(value) }
+                    }
+                    repeat(count - row.size) { Spacer(Modifier.weight(1f)) }
                 }
-                repeat(count - row.size) { Spacer(Modifier.weight(1f)) }
             }
         }
     }
 }
+
+private val GRID_GAP = 8.dp
 
 private fun nameOf(options: List<Pair<Int, String>>, value: Int): String = options.firstOrNull { it.first == value }?.second ?: ""
 
