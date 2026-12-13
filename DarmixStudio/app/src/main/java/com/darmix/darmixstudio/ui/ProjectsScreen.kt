@@ -533,7 +533,7 @@ private fun SoundBars(k: Float, mirrored: Boolean) {
 @Composable
 private fun Actions(height: Dp, busy: Boolean, onCreate: () -> Unit, onRestore: () -> Unit, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ActionButton("Nuevo Proyecto", R.drawable.ds_note, 34.dp, primary = true, height = height, enabled = !busy, onClick = onCreate)
+        ActionButton("Nuevo proyecto", R.drawable.ds_note, 34.dp, primary = true, height = height, enabled = !busy, onClick = onCreate)
         ActionButton("Restaurar respaldo", R.drawable.ds_cloud_up, 36.dp, primary = false, height = height, enabled = !busy, onClick = onRestore)
     }
 }
