@@ -10,9 +10,20 @@ constexpr float kMinFrequency = 50.0f;
 constexpr float kMaxFrequency = 1400.0f;
 constexpr float kPeakRatio = 0.9f;
 constexpr float kMinClarity = 0.6f;
-constexpr int kMaxPartials = 10;
+constexpr int kMaxPartials = 14;
 constexpr double kReleaseDropDb = 9.0;
-constexpr double kBodyRegionHz = 350.0;
+constexpr double kMaxInharmonicity = 6e-4;
+constexpr double kOutlierCents = 9.0;
+constexpr float kQuietDb = -46.0f;
+constexpr float kFloorMarginDb = 6.0f;
+constexpr float kLockOnsetMs = 300.0f;
+constexpr float kLockReleaseSeconds = 0.6f;
+constexpr float kLockJumpCents = 80.0f;
+constexpr float kCandidateCents = 25.0f;
+constexpr int kCandidateReadings = 3;
+constexpr float kCandidateMarginDb = 18.0f;
+constexpr float kFloorRiseDbPerSecond = 1.0f;
+constexpr float kInitialFloorDb = -60.0f;
 constexpr float kPartialRelativeFloor = 0.01f;
 constexpr double kPartialToleranceCents = 70.0;
 constexpr double kPi = 3.14159265358979323846;
@@ -125,9 +136,9 @@ const Fft &PitchDetector::fftFor(int32_t size) {
     return *it->second;
 }
 
-float PitchDetector::refine(const float *samples, int32_t count, float estimate, bool &precise) {
+float PitchDetector::refine(const float *samples, int32_t count, float estimate, float levelDb, bool &precise) {
     precise = false;
-    const int32_t maximum = estimate < 160.0f ? kLongWindow : kShortWindow;
+    const int32_t maximum = estimate < 160.0f && levelDb < kQuietDb ? kLongWindow : kShortWindow;
     const int32_t sinceOnset = samplesSinceOnset(samples, count) - 1024;
     const int32_t n = std::min({maximum, count, std::max(kMinRefineWindow, sinceOnset)});
     if (n < kMinRefineWindow) return estimate;
@@ -153,7 +164,7 @@ float PitchDetector::refine(const float *samples, int32_t count, float estimate,
     const float floor = sorted[sorted.size() / 2];
 
     std::vector<double> estimates;
-    std::vector<bool> aboveBody;
+    std::vector<int> harmonics;
     std::vector<float> strengths;
     const double ratio = std::pow(2.0, kPartialToleranceCents / 1200.0);
     for (int h = 1; h <= kMaxPartials; ++h) {
@@ -180,49 +191,93 @@ float PitchDetector::refine(const float *samples, int32_t count, float estimate,
         const double shift = std::fabs(denom) > 1e-12 ? 0.5 * (a - c) / denom : 0.0;
         const double frequency = (peak + std::clamp(shift, -1.0, 1.0)) * binHz;
         estimates.push_back(frequency / h);
-        aboveBody.push_back(frequency >= kBodyRegionHz);
+        harmonics.push_back(h);
         strengths.push_back(magnitude);
     }
-    if (!strengths.empty()) {
-        const float strongest = *std::max_element(strengths.begin(), strengths.end());
-        const float minimum = strongest * kPartialRelativeFloor;
-        size_t keep = 0;
-        for (size_t i = 0; i < estimates.size(); ++i) {
-            if (strengths[i] < minimum) continue;
-            estimates[keep] = estimates[i];
-            aboveBody[keep] = aboveBody[i];
-            ++keep;
-        }
-        estimates.resize(keep);
-        aboveBody.resize(keep);
-    }
-    if (estimates.size() < 3) {
-        if (estimates.empty()) return estimate;
-        double sum = 0.0;
-        for (double e : estimates) sum += e;
-        precise = estimates.size() >= 2;
-        return static_cast<float>(sum / static_cast<double>(estimates.size()));
-    }
-    precise = true;
-    std::vector<double> clear;
+    if (estimates.empty()) return estimate;
+    const float strongest = *std::max_element(strengths.begin(), strengths.end());
+    std::vector<double> hs;
+    std::vector<double> ys;
+    std::vector<double> ws;
     for (size_t i = 0; i < estimates.size(); ++i) {
-        if (aboveBody[i]) clear.push_back(estimates[i]);
+        if (strengths[i] < strongest * kPartialRelativeFloor) continue;
+        const double h = static_cast<double>(harmonics[i]);
+        hs.push_back(h);
+        ys.push_back(estimates[i]);
+        ws.push_back(h * h * std::sqrt(static_cast<double>(strengths[i] / strongest)));
     }
-    if (clear.size() >= 3) estimates.swap(clear);
-    std::sort(estimates.begin(), estimates.end());
-    const size_t found = estimates.size();
-    const double median = found % 2 == 1 ? estimates[found / 2] : 0.5 * (estimates[found / 2 - 1] + estimates[found / 2]);
-    return static_cast<float>(median);
+    if (ys.empty()) return estimate;
+    precise = ys.size() >= 3;
+    std::vector<bool> used(ys.size(), true);
+    double f0 = 0.0;
+    double slope = 0.0;
+    for (int pass = 0; pass < 3; ++pass) {
+        double sw = 0.0, sx = 0.0, sy = 0.0, sxx = 0.0, sxy = 0.0;
+        int points = 0;
+        double lowest = 1e9, highest = 0.0;
+        for (size_t i = 0; i < ys.size(); ++i) {
+            if (!used[i]) continue;
+            const double x = hs[i] * hs[i];
+            sw += ws[i];
+            sx += ws[i] * x;
+            sy += ws[i] * ys[i];
+            sxx += ws[i] * x * x;
+            sxy += ws[i] * x * ys[i];
+            lowest = std::min(lowest, hs[i]);
+            highest = std::max(highest, hs[i]);
+            ++points;
+        }
+        if (points == 0 || sw <= 0.0) return estimate;
+        const double det = sw * sxx - sx * sx;
+        slope = 0.0;
+        f0 = sy / sw;
+        if (points >= 3 && highest - lowest >= 2.0 && det > 1e-12) {
+            const double b = (sw * sxy - sx * sy) / det;
+            const double a = (sy - b * sx) / sw;
+            if (b > 0.0 && a > 0.0 && b / a <= kMaxInharmonicity * 0.5) {
+                f0 = a;
+                slope = b;
+            }
+        }
+        bool changed = false;
+        for (size_t i = 0; i < ys.size(); ++i) {
+            const double model = f0 + slope * hs[i] * hs[i];
+            const bool keep = std::fabs(1200.0 * std::log2(ys[i] / model)) <= kOutlierCents;
+            if (keep != used[i]) {
+                used[i] = keep;
+                changed = true;
+            }
+        }
+        if (!changed) break;
+    }
+    return static_cast<float>(f0);
 }
 
-PitchReading PitchDetector::detect(const float *samples, int32_t count) {
+void PitchDetector::trackFloor(float levelDb, uint64_t position) {
+    if (!mFloorReady || position < mFloorPosition) {
+        mFloorDb = std::min(levelDb, kInitialFloorDb);
+        mFloorReady = true;
+        mFloorPosition = position;
+        return;
+    }
+    const float seconds = std::min(1.0f, static_cast<float>(position - mFloorPosition) / static_cast<float>(mSampleRate));
+    mFloorPosition = position;
+    if (levelDb < mFloorDb) {
+        mFloorDb = levelDb;
+    } else {
+        mFloorDb = std::min(levelDb, mFloorDb + kFloorRiseDbPerSecond * seconds);
+    }
+}
+
+PitchReading PitchDetector::detect(const float *samples, int32_t count, uint64_t position) {
     PitchReading reading;
     if (count < kCoarseWindow || mSampleRate <= 0) return reading;
     const float *x = samples + (count - kCoarseWindow);
     double energy = 0.0;
     for (int32_t i = 0; i < kCoarseWindow; ++i) energy += static_cast<double>(x[i]) * x[i];
     reading.levelDb = static_cast<float>(10.0 * std::log10(energy / kCoarseWindow + 1e-20));
-    if (reading.levelDb < -70.0f) return reading;
+    trackFloor(reading.levelDb, position);
+    if (reading.levelDb < -70.0f || reading.levelDb < mFloorDb + kFloorMarginDb) return reading;
     auto blockLevel = [&](int32_t from, int32_t length) {
         double e = 0.0;
         for (int32_t i = 0; i < length; ++i) e += static_cast<double>(x[from + i]) * x[from + i];
@@ -243,14 +298,26 @@ PitchReading PitchDetector::detect(const float *samples, int32_t count) {
     reading.clarity = clarity;
     if (estimate < kMinFrequency || estimate > kMaxFrequency || clarity < kMinClarity) return reading;
     bool precise = false;
-    const float refined = refine(samples, count, estimate, precise);
+    const float refined = refine(samples, count, estimate, reading.levelDb, precise);
     reading.precise = precise;
     if (!std::isfinite(refined) || std::fabs(1200.0f * std::log2(refined / estimate)) > 50.0f) {
         reading.frequency = estimate;
     } else {
         reading.frequency = refined;
     }
-    reading.valid = true;
     reading.onsetAgeMs = static_cast<float>(samplesSinceOnset(samples, count)) * 1000.0f / static_cast<float>(mSampleRate);
+    const bool fresh = mLockHz <= 0.0f || reading.onsetAgeMs < kLockOnsetMs ||
+                       position - mLockPosition > static_cast<uint64_t>(kLockReleaseSeconds * static_cast<float>(mSampleRate));
+    if (!fresh && std::fabs(1200.0f * std::log2(reading.frequency / mLockHz)) > kLockJumpCents) {
+        const bool same = mCandidateHz > 0.0f && std::fabs(1200.0f * std::log2(reading.frequency / mCandidateHz)) <= kCandidateCents;
+        mCandidateCount = same ? mCandidateCount + 1 : 1;
+        mCandidateHz = reading.frequency;
+        if (mCandidateCount < kCandidateReadings || reading.levelDb < mFloorDb + kCandidateMarginDb) return reading;
+    }
+    mCandidateHz = 0.0f;
+    mCandidateCount = 0;
+    mLockHz = reading.frequency;
+    mLockPosition = position;
+    reading.valid = true;
     return reading;
 }

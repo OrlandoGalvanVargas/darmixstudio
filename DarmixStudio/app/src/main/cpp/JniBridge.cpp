@@ -119,6 +119,21 @@ Java_com_darmix_darmixstudio_audio_NativeEngine_setReverb(JNIEnv *, jobject, jin
     engine().setReverb(type, returnLevel);
 }
 
+JNIEXPORT void JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_exportReset(JNIEnv *, jobject) {
+    engine().resetExport();
+}
+
+JNIEXPORT void JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_exportCancel(JNIEnv *, jobject) {
+    engine().cancelExport();
+}
+
+JNIEXPORT jfloat JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_exportProgress(JNIEnv *, jobject) {
+    return engine().exportProgress();
+}
+
 JNIEXPORT jdoubleArray JNICALL
 Java_com_darmix_darmixstudio_audio_NativeEngine_exportMix(JNIEnv *env, jobject, jstring mixPath, jstring mix16Path,
                                                           jlong startFrame, jlong endFrame, jfloat targetLufs,
@@ -443,6 +458,11 @@ Java_com_darmix_darmixstudio_audio_NativeEngine_prepareBass(JNIEnv *, jobject, j
 JNIEXPORT jboolean JNICALL
 Java_com_darmix_darmixstudio_audio_NativeEngine_hasBass(JNIEnv *, jobject, jint id) {
     return engine().hasBass(id) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_com_darmix_darmixstudio_audio_NativeEngine_prepareSoundBank(JNIEnv *, jobject, jint sampleRate) {
+    return SoundBank::shared().prepare(sampleRate) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

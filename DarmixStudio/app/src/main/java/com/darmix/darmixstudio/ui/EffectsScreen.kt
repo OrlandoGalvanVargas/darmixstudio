@@ -2,52 +2,55 @@ package com.darmix.darmixstudio.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.sp
+import com.darmix.darmixstudio.R
+import com.darmix.darmixstudio.audio.NativeEngine
 import com.darmix.darmixstudio.data.EffectPreset
 import com.darmix.darmixstudio.data.EffectStyle
 import com.darmix.darmixstudio.data.TrackEffects
 import com.darmix.darmixstudio.data.TrackModel
 import com.darmix.darmixstudio.data.Voices
-import com.darmix.darmixstudio.ui.components.StepSlider
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private val acousticNames = listOf(
@@ -253,14 +256,12 @@ fun effectsSummary(effects: TrackEffects, presets: List<EffectPreset> = emptyLis
     return if (effects.enabled) text else "Desactivados · $text"
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun EffectsDialog(
+fun EffectsPage(
     track: TrackModel,
     bpm: Float,
     sampleRate: Int,
-    position: Long,
-    playing: Boolean,
+    meters: State<Meters>,
     canPlay: Boolean,
     preparingOctave: Boolean,
     voiceProgress: Float?,
@@ -285,6 +286,8 @@ fun EffectsDialog(
     var saving by rememberSaveable { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf<String?>(null) }
     var deleting by rememberSaveable { mutableStateOf<String?>(null) }
+    val narrow = LocalConfiguration.current.screenWidthDp < 380
+
     if (saving) {
         val currentPreset = presets.firstOrNull { it.styleId == fx.style }
         val suggestion = currentPreset?.name
@@ -316,7 +319,7 @@ fun EffectsDialog(
     renaming?.let { id ->
         val preset = presets.firstOrNull { it.id == id }
         if (preset == null) {
-            renaming = null
+            LaunchedEffect(id) { renaming = null }
         } else {
             PresetNameDialog(
                 title = "Renombrar ajuste",
@@ -335,415 +338,451 @@ fun EffectsDialog(
     deleting?.let { id ->
         val preset = presets.firstOrNull { it.id == id }
         if (preset == null) {
-            deleting = null
+            LaunchedEffect(id) { deleting = null }
         } else {
             AlertDialog(
                 onDismissRequest = { deleting = null },
+                containerColor = St.Superficie,
+                titleContentColor = St.Texto,
+                textContentColor = St.Tenue,
                 title = { Text("Eliminar ajuste") },
                 text = {
                     Text(
                         buildAnnotatedString {
                             append("Se eliminará ")
-                            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(preset.name) }
+                            withStyle(SpanStyle(color = St.Texto, fontWeight = FontWeight.SemiBold)) { append(preset.name) }
                             append(". Las pistas que ya lo usan conservan sus efectos.")
                         }
                     )
                 },
                 confirmButton = {
-                    TextButton(onClick = {
+                    SheetButton("Eliminar", danger = true) {
                         onDeletePreset(id)
                         deleting = null
-                    }) { Text("Eliminar") }
+                    }
                 },
-                dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancelar") } }
+                dismissButton = { SheetButton("Cancelar") { deleting = null } }
             )
         }
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Efectos", style = MaterialTheme.typography.titleLarge)
-                        Text(track.name, style = MaterialTheme.typography.bodySmall)
-                    }
-                    TextButton(onClick = { saving = true }, enabled = fx.hasAny) { Text("Guardar ajuste") }
-                    TextButton(onClick = onDismiss) { Text("Cerrar") }
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                ) {
-                    Button(onClick = onPlay, enabled = canPlay) { Text(if (playing) "Detener" else "Reproducir") }
-                    Text(formatTime(position, sampleRate), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.titleMedium)
-                }
-                HorizontalDivider()
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (fx.hasAny) FxCard {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Efectos activos", style = MaterialTheme.typography.titleMedium)
-                                Text(
-                                    "Apágalos para comparar con la guitarra sin efectos. Se aplican al reproducir y al exportar; la grabación original no se modifica.",
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                            Switch(checked = fx.enabled, onCheckedChange = { value -> onChange { it.copy(enabled = value) } })
-                        }
-                    }
 
-                    FxCard {
-                        Text("Instrumento", style = MaterialTheme.typography.titleMedium)
-                        Chips(kindNames, tab) { v -> tab = v }
-                        when (tab) {
-                            -1 -> Note("Elige el tipo de efecto para esta pista. Nada cambia en el sonido hasta que escojas un estilo o un ajuste.")
-                            TrackEffects.KIND_BASS -> Note("Toca la línea de bajo en las cuerdas 6.ª a 3.ª, en las mismas posiciones que en un bajo: el resultado sonará en su registro real, una octava abajo.")
-                            TrackEffects.KIND_VOCAL -> Note("Para pistas de voz: afina las notas, aclara la voz, controla las eses y empareja el volumen.")
-                            TrackEffects.KIND_VOICE -> Note("Se reconocen las notas que tocaste y las interpreta otro instrumento grabado nota por nota: piano, cuerdas, metales, maderas, guitarras, bajos y más.")
-                        }
-                        if (tab >= 0 && !showing && fx.hasAny) {
-                            val applied = kindNames.first { it.first == fx.kind }.second.lowercase()
-                            Note("La pista conserva sus efectos de $applied hasta que elijas un estilo o un ajuste de este tipo.")
-                        }
-                    }
-
-                    FxCard {
-                        var managing by rememberSaveable { mutableStateOf(false) }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Mis ajustes", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            if (presets.isNotEmpty()) {
-                                TextButton(onClick = { managing = !managing }) { Text(if (managing) "Listo" else "Administrar") }
-                            }
-                        }
-                        if (presets.isEmpty()) {
-                            Note("Cuando tengas una configuración que te guste, toca Guardar ajuste arriba. Quedará aquí para aplicarla con un toque en otras pistas y proyectos.")
-                        } else if (managing) {
-                            presets.forEach { preset ->
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(preset.name, style = MaterialTheme.typography.bodyMedium)
-                                        Text(kindNames.first { it.first == preset.kind }.second, style = MaterialTheme.typography.bodySmall)
-                                    }
-                                    TextButton(onClick = { renaming = preset.id }) { Text("Renombrar") }
-                                    TextButton(onClick = { deleting = preset.id }) { Text("Eliminar") }
-                                }
-                            }
-                        } else {
-                            kindNames.forEach { (kind, label) ->
-                                val group = presets.filter { it.kind == kind }
-                                if (group.isNotEmpty()) {
-                                    Text(label, style = MaterialTheme.typography.labelMedium)
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        group.forEach { preset ->
-                                            FilterChip(selected = fx.style == preset.styleId, onClick = { onApplyPreset(preset) }, label = { Text(preset.name) })
-                                        }
-                                    }
-                                }
-                            }
-                            presets.firstOrNull { it.styleId == fx.style }?.let { Note(effectsSummary(it.effects)) }
-                        }
-                    }
-
-                    if (tab >= 0) FxCard {
-                        Text("Estilos", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Puntos de partida inspirados en guitarras, equipos y discos concretos. Después puedes ajustar cada módulo.",
-                            style = MaterialTheme.typography.bodySmall
+    StudioPage(
+        title = "Efectos",
+        subtitle = track.name,
+        onClose = onDismiss,
+        actions = {
+            SheetButton("Guardar ajuste", enabled = fx.hasAny, padding = 12.dp) { saving = true }
+        },
+        toolbar = { PlaybackBar(meters = meters, sampleRate = sampleRate, canPlay = canPlay, onPlay = onPlay) }
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val section = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+            if (fx.hasAny) {
+                Column(section) {
+                    SheetCard {
+                        SheetSwitchRow(
+                            "Efectos activos",
+                            fx.enabled,
+                            { value -> onChange { it.copy(enabled = value) } },
+                            note = "Apágalos para comparar con la guitarra sin efectos. Se aplican al reproducir y al exportar; la grabación original no se modifica."
                         )
+                    }
+                }
+            }
+
+            Column(section) {
+                SheetCard("Instrumento") {
+                    OptionGrid(kindNames, tab, if (narrow) 2 else 4) { v -> tab = v }
+                    when (tab) {
+                        -1 -> SheetNote("Elige el tipo de efecto para esta pista. Nada cambia en el sonido hasta que escojas un estilo o un ajuste.")
+                        TrackEffects.KIND_BASS -> SheetNote("Toca la línea de bajo en las cuerdas 6.ª a 3.ª, en las mismas posiciones que en un bajo: el resultado sonará en su registro real, una octava abajo.")
+                        TrackEffects.KIND_VOCAL -> SheetNote("Para pistas de voz: afina las notas, aclara la voz, controla las eses y empareja el volumen.")
+                        TrackEffects.KIND_VOICE -> SheetNote("Se reconocen las notas que tocaste y las interpreta otro instrumento grabado nota por nota: piano, cuerdas, metales, maderas, guitarras, bajos y más.")
+                    }
+                    if (tab >= 0 && !showing && fx.hasAny) {
+                        val applied = kindNames.first { it.first == fx.kind }.second.lowercase()
+                        StudioNotice("La pista conserva sus efectos de $applied hasta que elijas un estilo o un ajuste de este tipo.", St.Tenue, R.drawable.st_info)
+                    }
+                }
+            }
+
+            Column(section) {
+                PresetsCard(
+                    presets = presets,
+                    currentStyle = fx.style,
+                    narrow = narrow,
+                    onApply = onApplyPreset,
+                    onRename = { renaming = it },
+                    onDelete = { deleting = it }
+                )
+            }
+
+            if (tab >= 0) {
+                Column(section) {
+                    SheetCard("Estilos") {
+                        SheetNote("Puntos de partida inspirados en guitarras, equipos y discos concretos. Después puedes ajustar cada módulo.")
                         val current = EffectStyle.find(fx.style)?.takeIf {
                             it.kind == tab && showing && (it.id != EffectStyle.NATURAL || naturalPicked)
                         }
                         val categories = EffectStyle.categoriesFor(tab)
                         var chosen by rememberSaveable(track.id, tab) { mutableStateOf(current?.category ?: categories.first()) }
                         val category = if (chosen in categories) chosen else categories.first()
-                        Chips(categories.mapIndexed { i, c -> i to c }, categories.indexOf(category)) { i ->
-                            chosen = categories[i]
+                        OptionGrid(categories.mapIndexed { i, c -> i to c }, categories.indexOf(category), 3) { i -> chosen = categories[i] }
+                        SheetDivider()
+                        val styles = EffectStyle.all.filter { it.category == category && it.kind == tab }
+                        val custom = showing && fx.style == EffectStyle.CUSTOM
+                        val options = styles.mapIndexed { i, st -> i to st.name } + if (custom) listOf(-2 to "Personalizado") else emptyList()
+                        val selectedIndex = when {
+                            custom -> -2
+                            current != null -> styles.indexOfFirst { it.id == current.id }
+                            else -> -3
                         }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            EffectStyle.all.filter { it.category == category && it.kind == tab }.forEach { style ->
-                                FilterChip(
-                                    selected = current?.id == style.id,
-                                    onClick = {
-                                        naturalPicked = style.id == EffectStyle.NATURAL
-                                        onStyle(style)
-                                    },
-                                    label = { Text(style.name) }
+                        OptionGrid(options, selectedIndex, if (narrow) 1 else 2) { i ->
+                            if (i >= 0) {
+                                val style = styles[i]
+                                naturalPicked = style.id == EffectStyle.NATURAL
+                                onStyle(style)
+                            }
+                        }
+                        current?.let { SheetNote(it.description) }
+                    }
+                }
+            }
+
+            if (showing) {
+                val modules = remember(track.id) { mutableStateMapOf<String, Boolean>() }
+                fun open(key: String, default: Boolean = false) = modules[key] ?: default
+                fun toggle(key: String, default: Boolean = false) {
+                    modules[key] = !(modules[key] ?: default)
+                }
+
+                if (fx.vocalMode) {
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Afinación automática",
+                            detail = if (fx.vocalTune) "Activa · ${vocalKeyNames.first { it.first == fx.vocalKey }.second}" else "Apagada",
+                            expanded = open("tune", true),
+                            onToggle = { toggle("tune", true) },
+                            trailing = {
+                                Switch(
+                                    checked = fx.vocalTune,
+                                    colors = studioSwitchColors(),
+                                    onCheckedChange = { value ->
+                                        onChange {
+                                            val d = TrackEffects()
+                                            if (value) it.copy(vocalTune = true, vocalKey = d.vocalKey, vocalScale = d.vocalScale, vocalAmount = d.vocalAmount, vocalSpeed = d.vocalSpeed).custom()
+                                            else it.copy(vocalTune = false).custom()
+                                        }
+                                    }
                                 )
                             }
-                            if (showing && fx.style == EffectStyle.CUSTOM) {
-                                FilterChip(selected = true, onClick = {}, label = { Text("Personalizado") })
-                            }
-                        }
-                        current?.let { Text(it.description, style = MaterialTheme.typography.bodySmall) }
-                    }
-
-                    if (showing) {
-                    if (fx.vocalMode) {
-                    FxCard {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Afinación automática", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            Switch(checked = fx.vocalTune, onCheckedChange = { value ->
-                                onChange {
-                                    val d = TrackEffects()
-                                    if (value) it.copy(vocalTune = true, vocalKey = d.vocalKey, vocalScale = d.vocalScale, vocalAmount = d.vocalAmount, vocalSpeed = d.vocalSpeed).custom()
-                                    else it.copy(vocalTune = false).custom()
+                        ) {
+                            SheetNote("Detecta la nota que cantas en cada momento y la lleva a la nota correcta de la tonalidad, conservando el timbre de tu voz.")
+                            if (fx.vocalTune) {
+                                if (preparingOctave) Preparing("Analizando y afinando la voz…")
+                                SheetGroup("Tonalidad")
+                                OptionGrid(vocalKeyNames, fx.vocalKey, if (narrow) 3 else 4) { k ->
+                                    onChange { it.copy(vocalKey = k, vocalScale = if (k == 0 && it.vocalScale == TrackEffects.VOCAL_SCALE_MINOR) TrackEffects.VOCAL_SCALE_KEY else it.vocalScale).custom() }
                                 }
-                            })
-                        }
-                        Note("Detecta la nota que cantas en cada momento y la lleva a la nota correcta de la tonalidad, conservando el timbre de tu voz.")
-                        if (fx.vocalTune) {
-                            if (preparingOctave) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
-                                    Text("Analizando y afinando la voz…", style = MaterialTheme.typography.bodySmall)
+                                vocalKey?.takeIf { it.size >= 2 && it[0] in 0..11 }?.let { info ->
+                                    SheetNote("Tonalidad detectada en tu voz: ${noteNames[info[0]]} ${if (info[1] == 2) "menor" else "mayor"}.")
                                 }
+                                SheetGroup("Escala")
+                                val scaleOptions = if (fx.vocalKey == 0) {
+                                    listOf(TrackEffects.VOCAL_SCALE_KEY to "La de la tonalidad", TrackEffects.VOCAL_SCALE_CHROMATIC to "Cromática")
+                                } else {
+                                    listOf(TrackEffects.VOCAL_SCALE_KEY to "Mayor", TrackEffects.VOCAL_SCALE_MINOR to "Menor", TrackEffects.VOCAL_SCALE_CHROMATIC to "Cromática")
+                                }
+                                OptionGrid(scaleOptions, fx.vocalScale, scaleOptions.size) { v -> onChange { it.copy(vocalScale = v).custom() } }
+                                SheetNote(
+                                    if (fx.vocalScale == TrackEffects.VOCAL_SCALE_CHROMATIC) "Cromática lleva cada nota al semitono más cercano, sin importar la tonalidad. Es la opción más segura si la canción cambia de tonalidad."
+                                    else "Solo usa las notas de la escala, así una nota desafinada nunca cae en una nota que no pertenece a la canción."
+                                )
+                                SheetSlider("Corrección", percent(fx.vocalAmount), fx.vocalAmount, 0f..1f) { v -> onChange { it.copy(vocalAmount = v).custom() } }
+                                SheetSlider("Velocidad", vocalSpeedLabel(fx.vocalSpeed), fx.vocalSpeed, 0f..200f) { v -> onChange { it.copy(vocalSpeed = v).custom() } }
+                                SheetNote("Rápida (0 a 20 ms) da el efecto autotune marcado. Lenta (60 a 120 ms) suena natural y conserva el vibrato y los deslizamientos.")
                             }
-                            Text("Tonalidad", style = MaterialTheme.typography.labelMedium)
-                            Chips(vocalKeyNames, fx.vocalKey) { k ->
-                                onChange { it.copy(vocalKey = k, vocalScale = if (k == 0 && it.vocalScale == TrackEffects.VOCAL_SCALE_MINOR) TrackEffects.VOCAL_SCALE_KEY else it.vocalScale).custom() }
-                            }
-                            vocalKey?.takeIf { it.size >= 2 && it[0] in 0..11 }?.let { info ->
-                                Note("Tonalidad detectada en tu voz: ${noteNames[info[0]]} ${if (info[1] == 2) "menor" else "mayor"}.")
-                            }
-                            Text("Escala", style = MaterialTheme.typography.labelMedium)
-                            val scaleOptions = if (fx.vocalKey == 0) {
-                                listOf(TrackEffects.VOCAL_SCALE_KEY to "La de la tonalidad", TrackEffects.VOCAL_SCALE_CHROMATIC to "Cromática")
-                            } else {
-                                listOf(TrackEffects.VOCAL_SCALE_KEY to "Mayor", TrackEffects.VOCAL_SCALE_MINOR to "Menor", TrackEffects.VOCAL_SCALE_CHROMATIC to "Cromática")
-                            }
-                            Chips(scaleOptions, fx.vocalScale) { v -> onChange { it.copy(vocalScale = v).custom() } }
-                            Note(
-                                if (fx.vocalScale == TrackEffects.VOCAL_SCALE_CHROMATIC) "Cromática lleva cada nota al semitono más cercano, sin importar la tonalidad. Es la opción más segura si la canción cambia de tonalidad."
-                                else "Solo usa las notas de la escala, así una nota desafinada nunca cae en una nota que no pertenece a la canción."
-                            )
-                            FxSlider("Corrección", percent(fx.vocalAmount), fx.vocalAmount, 0f..1f) { v -> onChange { it.copy(vocalAmount = v).custom() } }
-                            FxSlider("Velocidad", vocalSpeedLabel(fx.vocalSpeed), fx.vocalSpeed, 0f..200f) { v -> onChange { it.copy(vocalSpeed = v).custom() } }
-                            Note("Rápida (0 a 20 ms) da el efecto autotune marcado. Lenta (60 a 120 ms) suena natural y conserva el vibrato y los deslizamientos.")
                         }
                     }
-                    FxCard {
-                        Text("Mejora de voz", style = MaterialTheme.typography.titleMedium)
-                        FxSlider("Claridad", percent(fx.vocalClarity), fx.vocalClarity, 0f..1f) { v -> onChange { it.copy(vocalClarity = v).custom() } }
-                        Note("Realza la presencia y el aire de la voz para que se entienda y quede al frente.")
-                        FxSlider("Cuerpo", percent(fx.vocalBody), fx.vocalBody, 0f..1f) { v -> onChange { it.copy(vocalBody = v).custom() } }
-                        Note("Menos cuerpo quita el sonido opaco o encajonado del micrófono del teléfono; más cuerpo da calidez.")
-                        FxSlider("Control de eses", percent(fx.vocalDeess), fx.vocalDeess, 0f..1f) { v -> onChange { it.copy(vocalDeess = v).custom() } }
-                        FxSlider("Compresión", percent(fx.vocalComp), fx.vocalComp, 0f..1f) { v -> onChange { it.copy(vocalComp = v).custom() } }
-                        FxSlider("Volumen", "%+.1f dB".format(fx.vocalLevelDb), fx.vocalLevelDb, -12f..12f) { v ->
-                            onChange { it.copy(vocalLevelDb = if (kotlin.math.abs(v) < 0.25f) 0f else v).custom() }
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Mejora de voz",
+                            detail = "Claridad ${percent(fx.vocalClarity)} · Compresión ${percent(fx.vocalComp)}",
+                            expanded = open("voice", true),
+                            onToggle = { toggle("voice", true) }
+                        ) {
+                            SheetSlider("Claridad", percent(fx.vocalClarity), fx.vocalClarity, 0f..1f) { v -> onChange { it.copy(vocalClarity = v).custom() } }
+                            SheetNote("Realza la presencia y el aire de la voz para que se entienda y quede al frente.")
+                            SheetSlider("Cuerpo", percent(fx.vocalBody), fx.vocalBody, 0f..1f) { v -> onChange { it.copy(vocalBody = v).custom() } }
+                            SheetNote("Menos cuerpo quita el sonido opaco o encajonado del micrófono del teléfono; más cuerpo da calidez.")
+                            SheetSlider("Control de eses", percent(fx.vocalDeess), fx.vocalDeess, 0f..1f) { v -> onChange { it.copy(vocalDeess = v).custom() } }
+                            SheetSlider("Compresión", percent(fx.vocalComp), fx.vocalComp, 0f..1f) { v -> onChange { it.copy(vocalComp = v).custom() } }
+                            SheetSlider("Volumen", "%+.1f dB".format(fx.vocalLevelDb), fx.vocalLevelDb, -12f..12f) { v ->
+                                onChange { it.copy(vocalLevelDb = if (abs(v) < 0.25f) 0f else v).custom() }
+                            }
+                            SheetNote("Deja activada la limpieza y ecualización de la pista: quita el ruido de fondo y el eco del cuarto antes de esta cadena.")
                         }
-                        Note("Deja activada la limpieza y ecualización de la pista: quita el ruido de fondo y el eco del cuarto antes de esta cadena.")
                     }
-                    } else if (fx.voiceMode) {
-                    FxCard {
-                        Text("Sonido", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Instrumentos reales grabados nota por nota. Elige una familia y después el instrumento.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                } else if (fx.voiceMode) {
+                    Column(section) {
                         val selected = Voices.find(fx.voice)
-                        var family by rememberSaveable(track.id, selected.family) { mutableStateOf(selected.family) }
-                        Chips(Voices.families.mapIndexed { i, f -> i to f }, Voices.families.indexOf(family).coerceAtLeast(0)) { i ->
-                            family = Voices.families[i]
-                        }
-                        Chips(Voices.all.filter { it.family == family }.map { it.id to it.name }, fx.voice) { type -> onChange { it.withVoice(type) } }
-                        Note(selected.note)
-                        if (preparingOctave) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Sonido",
+                            detail = selected.name,
+                            expanded = open("sound", true),
+                            onToggle = { toggle("sound", true) }
+                        ) {
+                            SheetNote("Instrumentos reales grabados nota por nota. Elige una familia y después el instrumento.")
+                            var family by rememberSaveable(track.id, selected.family) { mutableStateOf(selected.family) }
+                            OptionGrid(Voices.families.mapIndexed { i, f -> i to f }, Voices.families.indexOf(family).coerceAtLeast(0), if (narrow) 2 else 3) { i ->
+                                family = Voices.families[i]
+                            }
+                            SheetDivider()
+                            OptionGrid(Voices.all.filter { it.family == family }.map { it.id to it.name }, fx.voice, if (narrow) 2 else 3) { type ->
+                                onChange { it.withVoice(type) }
+                            }
+                            SheetNote(selected.note)
+                            if (preparingOctave) {
                                 val value = voiceProgress
-                                Text(
+                                Preparing(
                                     if (value != null && value < 1f) "Reconociendo las notas de la pista… ${(value * 100f).roundToInt()} %"
-                                    else "Preparando el instrumento…",
-                                    style = MaterialTheme.typography.bodySmall
+                                    else "Preparando el instrumento…"
                                 )
                             }
+                            SheetGroup("Registro")
+                            OptionGrid(octaveNames, fx.voiceOctave, 3) { v -> onChange { it.copy(voiceOctave = v).custom() } }
+                            SheetSlider("Afinación", "%+d cents".format(fx.voiceTune), fx.voiceTune.toFloat(), -100f..100f) { v ->
+                                onChange { it.copy(voiceTune = v.roundToInt()).custom() }
+                            }
+                            SheetNote("Sube o baja la afinación del instrumento para acoplarlo a tu guitarra; 100 cents equivalen a un semitono.")
+                            SheetSlider("Sensibilidad", percent(fx.voiceSensitivity), fx.voiceSensitivity, 0f..1f) { v ->
+                                onChange { it.copy(voiceSensitivity = v).custom() }
+                            }
+                            SheetNote("Más sensibilidad detecta notas suaves y adornos; menos deja solo las notas claras y evita notas falsas.")
+                            SheetSlider("Dinámica", percent(fx.voiceDynamics), fx.voiceDynamics, 0f..1f) { v ->
+                                onChange { it.copy(voiceDynamics = v).custom() }
+                            }
+                            SheetNote("Cuánto sigue el instrumento la fuerza de tu pulsación. Al mínimo, todas las notas suenan parejas.")
+                            SheetSlider("Volumen", "%+.1f dB".format(fx.voiceLevelDb), fx.voiceLevelDb, -12f..12f) { v ->
+                                onChange { it.copy(voiceLevelDb = if (abs(v) < 0.25f) 0f else v).custom() }
+                            }
+                            SheetSlider("Guitarra original", percent(fx.voiceBlend), fx.voiceBlend, 0f..1f) { v ->
+                                onChange { it.copy(voiceBlend = v).custom() }
+                            }
+                            SheetNote("Mezcla tu guitarra debajo del instrumento para doblar la parte.")
                         }
-                        Text("Registro", style = MaterialTheme.typography.labelMedium)
-                        Chips(octaveNames, fx.voiceOctave) { v -> onChange { it.copy(voiceOctave = v).custom() } }
-                        FxSlider("Afinación", "%+d cents".format(fx.voiceTune), fx.voiceTune.toFloat(), -100f..100f) { v ->
-                            onChange { it.copy(voiceTune = v.roundToInt()).custom() }
-                        }
-                        Note("Sube o baja la afinación del instrumento para acoplarlo a tu guitarra; 100 cents equivalen a un semitono.")
-                        FxSlider("Sensibilidad", percent(fx.voiceSensitivity), fx.voiceSensitivity, 0f..1f) { v ->
-                            onChange { it.copy(voiceSensitivity = v).custom() }
-                        }
-                        Note("Más sensibilidad detecta notas suaves y adornos; menos deja solo las notas claras y evita notas falsas.")
-                        FxSlider("Dinámica", percent(fx.voiceDynamics), fx.voiceDynamics, 0f..1f) { v ->
-                            onChange { it.copy(voiceDynamics = v).custom() }
-                        }
-                        Note("Cuánto sigue el instrumento la fuerza de tu pulsación. Al mínimo, todas las notas suenan parejas.")
-                        FxSlider("Volumen", "%+.1f dB".format(fx.voiceLevelDb), fx.voiceLevelDb, -12f..12f) { v ->
-                            onChange { it.copy(voiceLevelDb = if (kotlin.math.abs(v) < 0.25f) 0f else v).custom() }
-                        }
-                        FxSlider("Guitarra original", percent(fx.voiceBlend), fx.voiceBlend, 0f..1f) { v ->
-                            onChange { it.copy(voiceBlend = v).custom() }
-                        }
-                        Note("Mezcla tu guitarra debajo del instrumento para doblar la parte.")
                     }
-                    } else if (fx.bassMode) {
-                    FxCard {
-                        Text("Bajo", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Tu toma se baja una octava conservando el ritmo y el ataque, y después se le da el carácter del bajo elegido.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Chips(bassNames, fx.bassModel) { type -> onChange { it.withBassModel(type) } }
-                        bassNotes[fx.bassModel]?.let { Note(it) }
-                        if (preparingOctave) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
-                                Text("Preparando el bajo de esta pista…", style = MaterialTheme.typography.bodySmall)
+                } else if (fx.bassMode) {
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Bajo",
+                            detail = nameOf(bassNames, fx.bassModel),
+                            expanded = open("bass", true),
+                            onToggle = { toggle("bass", true) }
+                        ) {
+                            SheetNote("Tu toma se baja una octava conservando el ritmo y el ataque, y después se le da el carácter del bajo elegido.")
+                            OptionGrid(bassNames, fx.bassModel, if (narrow) 2 else 3) { type -> onChange { it.withBassModel(type) } }
+                            bassNotes[fx.bassModel]?.let { SheetNote(it) }
+                            if (preparingOctave) Preparing("Preparando el bajo de esta pista…")
+                            SheetSlider("Refuerzo grave", percent(fx.bassSub), fx.bassSub, 0f..1f) { v -> onChange { it.copy(bassSub = v).custom() } }
+                            SheetNote("Suma una fundamental limpia que sigue las notas que tocas; el micrófono del teléfono capta poco grave y esto lo recupera.")
+                            SheetSlider("Ataque", percent(fx.bassAttack), fx.bassAttack, 0f..1f) { v -> onChange { it.copy(bassAttack = v).custom() } }
+                            SheetSlider("Volumen", "%+.1f dB".format(fx.bassLevelDb), fx.bassLevelDb, -12f..12f) { v ->
+                                onChange { it.copy(bassLevelDb = if (abs(v) < 0.25f) 0f else v).custom() }
                             }
                         }
-                        FxSlider("Refuerzo grave", percent(fx.bassSub), fx.bassSub, 0f..1f) { v -> onChange { it.copy(bassSub = v).custom() } }
-                        Note("Suma una fundamental limpia que sigue las notas que tocas; el micrófono del teléfono capta poco grave y esto lo recupera.")
-                        FxSlider("Ataque", percent(fx.bassAttack), fx.bassAttack, 0f..1f) { v -> onChange { it.copy(bassAttack = v).custom() } }
-                        FxSlider("Volumen", "%+.1f dB".format(fx.bassLevelDb), fx.bassLevelDb, -12f..12f) { v ->
-                            onChange { it.copy(bassLevelDb = if (kotlin.math.abs(v) < 0.25f) 0f else v).custom() }
+                    }
+                } else {
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Guitarra",
+                            detail = nameOf(guitarNames, fx.instrument),
+                            expanded = open("guitar", true),
+                            onToggle = { toggle("guitar", true) }
+                        ) {
+                            SheetNote("Transforma tu nailon en otro tipo de guitarra antes del resto de la cadena.")
+                            SheetGroup("Acústicas")
+                            OptionGrid(acousticNames, fx.instrument, if (narrow) 2 else 3) { type -> onChange { it.withInstrument(type) } }
+                            SheetGroup("Eléctricas")
+                            OptionGrid(electricNames, fx.instrument, if (narrow) 2 else 3) { type -> onChange { it.withInstrument(type) } }
+                            guitarNotes[fx.instrument]?.let { SheetNote(it) }
+                            if (fx.isElectric) {
+                                SheetNote("Una eléctrica suena completa a través de un amplificador; si no había uno, se activa el Fender Twin limpio.")
+                            }
+                            if (fx.needsOctave && preparingOctave) Preparing("Preparando la octava de esta pista…")
+                            if (fx.instrument != TrackEffects.GUITAR_ORIGINAL) {
+                                SheetSlider("Intensidad", percent(fx.instrumentAmount), fx.instrumentAmount, 0f..1f) { v ->
+                                    onChange { it.copy(instrumentAmount = v).custom() }
+                                }
+                            }
                         }
                     }
+                }
 
-                    FxCard {
-                        Text("Saturación", style = MaterialTheme.typography.titleMedium)
-                        Chips(bassPedalNames, fx.bassPedal) { type -> onChange { it.withBassPedal(type) } }
-                        bassPedalNotes[fx.bassPedal]?.let { Note(it) }
-                        if (fx.bassPedal != TrackEffects.BASS_PEDAL_OFF) {
-                            FxSlider("Saturación", percent(fx.bassPedalDrive), fx.bassPedalDrive, 0f..1f) { v ->
-                                onChange { it.copy(bassPedalDrive = v).custom() }
+                if (!fx.voiceMode && !fx.vocalMode) {
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Puerta de ruido",
+                            detail = if (fx.gate) "Activa · ${fx.gateDb.roundToInt()} dB" else "Apagada",
+                            expanded = open("gate"),
+                            onToggle = { toggle("gate") },
+                            trailing = {
+                                Switch(
+                                    checked = fx.gate,
+                                    colors = studioSwitchColors(),
+                                    onCheckedChange = { value -> onChange { it.copy(gate = value, gateDb = if (value) TrackEffects().gateDb else it.gateDb).custom() } }
+                                )
                             }
-                            FxSlider("Mezcla con el limpio", percent(fx.bassPedalBlend), fx.bassPedalBlend, 0f..1f) { v ->
-                                onChange { it.copy(bassPedalBlend = v).custom() }
+                        ) {
+                            SheetNote("Silencia el fondo entre notas. Imprescindible con mucha ganancia, porque la distorsión también amplifica el ruido.")
+                            if (fx.gate) {
+                                SheetSlider("Umbral", "${fx.gateDb.roundToInt()} dB", fx.gateDb, -80f..-30f) { v -> onChange { it.copy(gateDb = v).custom() } }
                             }
                         }
                     }
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Compresor",
+                            detail = if (fx.compressor) "Activo · ${percent(fx.compressorAmount)}" else "Apagado",
+                            expanded = open("comp"),
+                            onToggle = { toggle("comp") },
+                            trailing = {
+                                Switch(
+                                    checked = fx.compressor,
+                                    colors = studioSwitchColors(),
+                                    onCheckedChange = { value ->
+                                        onChange { it.copy(compressor = value, compressorAmount = if (value) TrackEffects().compressorAmount else it.compressorAmount).custom() }
+                                    }
+                                )
+                            }
+                        ) {
+                            SheetNote("Empareja el volumen entre notas suaves y fuertes y alarga el sustain.")
+                            if (fx.compressor) {
+                                SheetSlider("Cantidad", percent(fx.compressorAmount), fx.compressorAmount, 0f..1f) { v ->
+                                    onChange { it.copy(compressorAmount = v).custom() }
+                                }
+                            }
+                        }
+                    }
+                }
 
-                    FxCard {
-                        Text("Amplificador de bajo", style = MaterialTheme.typography.titleMedium)
-                        Chips(bassAmpNames, fx.bassAmp) { type -> onChange { it.withBassAmp(type) } }
-                        bassAmpNotes[fx.bassAmp]?.let { Note(it) }
-                        if (fx.bassAmp != TrackEffects.BASS_AMP_DIRECT) {
-                            FxSlider("Ganancia", percent(fx.bassAmpDrive), fx.bassAmpDrive, 0f..1f) { v -> onChange { it.copy(bassAmpDrive = v).custom() } }
-                        }
-                        FxSlider("Graves", knob(fx.bassLow), fx.bassLow, 0f..1f) { v -> onChange { it.copy(bassLow = v).custom() } }
-                        FxSlider("Medios", knob(fx.bassMid), fx.bassMid, 0f..1f) { v -> onChange { it.copy(bassMid = v).custom() } }
-                        FxSlider("Agudos", knob(fx.bassHigh), fx.bassHigh, 0f..1f) { v -> onChange { it.copy(bassHigh = v).custom() } }
-                    }
-                    } else {
-                    FxCard {
-                        Text("Guitarra", style = MaterialTheme.typography.titleMedium)
-                        Text(
-                            "Transforma tu nailon en otro tipo de guitarra antes del resto de la cadena.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        Text("Acústicas", style = MaterialTheme.typography.labelMedium)
-                        Chips(acousticNames, fx.instrument) { type -> onChange { it.withInstrument(type) } }
-                        Text("Eléctricas", style = MaterialTheme.typography.labelMedium)
-                        Chips(electricNames, fx.instrument) { type -> onChange { it.withInstrument(type) } }
-                        guitarNotes[fx.instrument]?.let { Note(it) }
-                        if (fx.isElectric) {
-                            Note("Una eléctrica suena completa a través de un amplificador; si no había uno, se activa el Fender Twin limpio.")
-                        }
-                        if (fx.needsOctave && preparingOctave) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                CircularProgressIndicator(modifier = Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
-                                Text("Preparando la octava de esta pista…", style = MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                        if (fx.instrument != TrackEffects.GUITAR_ORIGINAL) {
-                            FxSlider("Intensidad", percent(fx.instrumentAmount), fx.instrumentAmount, 0f..1f) { v ->
-                                onChange { it.copy(instrumentAmount = v).custom() }
+                if (fx.bassMode) {
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Saturación",
+                            detail = nameOf(bassPedalNames, fx.bassPedal),
+                            expanded = open("bassPedal"),
+                            onToggle = { toggle("bassPedal") }
+                        ) {
+                            OptionGrid(bassPedalNames, fx.bassPedal, if (narrow) 2 else 4) { type -> onChange { it.withBassPedal(type) } }
+                            bassPedalNotes[fx.bassPedal]?.let { SheetNote(it) }
+                            if (fx.bassPedal != TrackEffects.BASS_PEDAL_OFF) {
+                                SheetSlider("Saturación", percent(fx.bassPedalDrive), fx.bassPedalDrive, 0f..1f) { v ->
+                                    onChange { it.copy(bassPedalDrive = v).custom() }
+                                }
+                                SheetSlider("Mezcla con el limpio", percent(fx.bassPedalBlend), fx.bassPedalBlend, 0f..1f) { v ->
+                                    onChange { it.copy(bassPedalBlend = v).custom() }
+                                }
                             }
                         }
                     }
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Amplificador de bajo",
+                            detail = nameOf(bassAmpNames, fx.bassAmp),
+                            expanded = open("bassAmp"),
+                            onToggle = { toggle("bassAmp") }
+                        ) {
+                            OptionGrid(bassAmpNames, fx.bassAmp, 3) { type -> onChange { it.withBassAmp(type) } }
+                            bassAmpNotes[fx.bassAmp]?.let { SheetNote(it) }
+                            if (fx.bassAmp != TrackEffects.BASS_AMP_DIRECT) {
+                                SheetSlider("Ganancia", percent(fx.bassAmpDrive), fx.bassAmpDrive, 0f..1f) { v -> onChange { it.copy(bassAmpDrive = v).custom() } }
+                            }
+                            SheetSlider("Graves", knob(fx.bassLow), fx.bassLow, 0f..1f) { v -> onChange { it.copy(bassLow = v).custom() } }
+                            SheetSlider("Medios", knob(fx.bassMid), fx.bassMid, 0f..1f) { v -> onChange { it.copy(bassMid = v).custom() } }
+                            SheetSlider("Agudos", knob(fx.bassHigh), fx.bassHigh, 0f..1f) { v -> onChange { it.copy(bassHigh = v).custom() } }
+                        }
                     }
+                }
 
-                    if (!fx.voiceMode && !fx.vocalMode) {
-                    FxCard {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Puerta de ruido", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            Switch(checked = fx.gate, onCheckedChange = { value -> onChange { it.copy(gate = value, gateDb = if (value) TrackEffects().gateDb else it.gateDb).custom() } })
-                        }
-                        Note("Silencia el fondo entre notas. Imprescindible con mucha ganancia, porque la distorsión también amplifica el ruido.")
-                        if (fx.gate) {
-                            FxSlider("Umbral", "${fx.gateDb.roundToInt()} dB", fx.gateDb, -80f..-30f) { v ->
-                                onChange { it.copy(gateDb = v).custom() }
+                if (fx.kind == TrackEffects.KIND_GUITAR) {
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Pedal",
+                            detail = nameOf(pedalNames, fx.pedal),
+                            expanded = open("pedal"),
+                            onToggle = { toggle("pedal") }
+                        ) {
+                            OptionGrid(pedalNames, fx.pedal, if (narrow) 2 else 3) { type -> onChange { it.withPedal(type) } }
+                            pedalNotes[fx.pedal]?.let { SheetNote(it) }
+                            if (fx.pedal != TrackEffects.PEDAL_OFF) {
+                                SheetSlider(if (fx.pedal == TrackEffects.PEDAL_SIX_BAND) "Profundidad" else "Saturación", percent(fx.pedalDrive), fx.pedalDrive, 0f..1f) { v ->
+                                    onChange { it.copy(pedalDrive = v).custom() }
+                                }
+                                SheetSlider("Tono", toneLabel(fx.pedalTone), fx.pedalTone, 0f..1f) { v -> onChange { it.copy(pedalTone = v).custom() } }
+                                SheetSlider("Nivel", "%+.0f dB".format(-12f + 24f * fx.pedalLevel), fx.pedalLevel, 0f..1f) { v ->
+                                    onChange { it.copy(pedalLevel = v).custom() }
+                                }
                             }
                         }
                     }
+                    Column(section) {
+                        CollapsibleCard(
+                            icon = null,
+                            title = "Amplificador",
+                            detail = nameOf(ampNames, fx.amp),
+                            expanded = open("amp"),
+                            onToggle = { toggle("amp") }
+                        ) {
+                            OptionGrid(ampNames, fx.amp, if (narrow) 2 else 3) { type -> onChange { it.withAmp(type) } }
+                            ampNotes[fx.amp]?.let { SheetNote(it) }
+                            if (fx.amp != TrackEffects.AMP_OFF) {
+                                if (fx.amp != TrackEffects.AMP_JC120) {
+                                    SheetSlider("Ganancia", percent(fx.ampGain), fx.ampGain, 0f..1f) { v -> onChange { it.copy(ampGain = v).custom() } }
+                                }
+                                SheetSlider("Graves", knob(fx.ampBass), fx.ampBass, 0f..1f) { v -> onChange { it.copy(ampBass = v).custom() } }
+                                SheetSlider("Medios", knob(fx.ampMid), fx.ampMid, 0f..1f) { v -> onChange { it.copy(ampMid = v).custom() } }
+                                SheetSlider("Agudos", knob(fx.ampTreble), fx.ampTreble, 0f..1f) { v -> onChange { it.copy(ampTreble = v).custom() } }
+                                SheetSlider("Presencia", knob(fx.ampPresence), fx.ampPresence, 0f..1f) { v -> onChange { it.copy(ampPresence = v).custom() } }
+                                SheetSlider("Volumen", "%+.1f dB".format(fx.ampLevelDb), fx.ampLevelDb, -12f..12f) { v ->
+                                    onChange { it.copy(ampLevelDb = if (abs(v) < 0.25f) 0f else v).custom() }
+                                }
+                            }
+                        }
+                    }
+                }
 
-                    FxCard {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Compresor", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                            Switch(checked = fx.compressor, onCheckedChange = { value -> onChange { it.copy(compressor = value, compressorAmount = if (value) TrackEffects().compressorAmount else it.compressorAmount).custom() } })
-                        }
-                        Note("Empareja el volumen entre notas suaves y fuertes y alarga el sustain.")
-                        if (fx.compressor) {
-                            FxSlider("Cantidad", percent(fx.compressorAmount), fx.compressorAmount, 0f..1f) { v ->
-                                onChange { it.copy(compressorAmount = v).custom() }
-                            }
-                        }
-                    }
-
-                    }
-
-                    if (fx.kind == TrackEffects.KIND_GUITAR) {
-                    FxCard {
-                        Text("Pedal", style = MaterialTheme.typography.titleMedium)
-                        Chips(pedalNames, fx.pedal) { type -> onChange { it.withPedal(type) } }
-                        pedalNotes[fx.pedal]?.let { Note(it) }
-                        if (fx.pedal != TrackEffects.PEDAL_OFF) {
-                            FxSlider(if (fx.pedal == TrackEffects.PEDAL_SIX_BAND) "Profundidad" else "Saturación", percent(fx.pedalDrive), fx.pedalDrive, 0f..1f) { v ->
-                                onChange { it.copy(pedalDrive = v).custom() }
-                            }
-                            FxSlider("Tono", toneLabel(fx.pedalTone), fx.pedalTone, 0f..1f) { v -> onChange { it.copy(pedalTone = v).custom() } }
-                            FxSlider("Nivel", "%+.0f dB".format(-12f + 24f * fx.pedalLevel), fx.pedalLevel, 0f..1f) { v ->
-                                onChange { it.copy(pedalLevel = v).custom() }
-                            }
-                        }
-                    }
-
-                    FxCard {
-                        Text("Amplificador", style = MaterialTheme.typography.titleMedium)
-                        Chips(ampNames, fx.amp) { type -> onChange { it.withAmp(type) } }
-                        ampNotes[fx.amp]?.let { Note(it) }
-                        if (fx.amp != TrackEffects.AMP_OFF) {
-                            if (fx.amp != TrackEffects.AMP_JC120) {
-                                FxSlider("Ganancia", percent(fx.ampGain), fx.ampGain, 0f..1f) { v -> onChange { it.copy(ampGain = v).custom() } }
-                            }
-                            FxSlider("Graves", knob(fx.ampBass), fx.ampBass, 0f..1f) { v -> onChange { it.copy(ampBass = v).custom() } }
-                            FxSlider("Medios", knob(fx.ampMid), fx.ampMid, 0f..1f) { v -> onChange { it.copy(ampMid = v).custom() } }
-                            FxSlider("Agudos", knob(fx.ampTreble), fx.ampTreble, 0f..1f) { v -> onChange { it.copy(ampTreble = v).custom() } }
-                            FxSlider("Presencia", knob(fx.ampPresence), fx.ampPresence, 0f..1f) { v -> onChange { it.copy(ampPresence = v).custom() } }
-                            FxSlider("Volumen", "%+.1f dB".format(fx.ampLevelDb), fx.ampLevelDb, -12f..12f) { v ->
-                                onChange { it.copy(ampLevelDb = if (kotlin.math.abs(v) < 0.25f) 0f else v).custom() }
-                            }
-                        }
-                    }
-                    }
-
-                    FxCard {
-                        Text("Modulación", style = MaterialTheme.typography.titleMedium)
-                        Chips(modNames, fx.modulation) { type -> onChange { it.withModulation(type) } }
+                Column(section) {
+                    CollapsibleCard(
+                        icon = null,
+                        title = "Modulación",
+                        detail = nameOf(modNames, fx.modulation),
+                        expanded = open("mod"),
+                        onToggle = { toggle("mod") }
+                    ) {
+                        OptionGrid(modNames, fx.modulation, if (narrow) 3 else 4) { type -> onChange { it.withModulation(type) } }
                         when (fx.modulation) {
-                            TrackEffects.MOD_CHORUS -> Note("Duplica la señal con un retraso que oscila. Da amplitud y brillo.")
-                            TrackEffects.MOD_ENSEMBLE -> Note("Tres voces de chorus desfasadas; más denso y ancho que el chorus simple.")
-                            TrackEffects.MOD_FLANGER -> Note("Barrido metálico por un retraso muy corto con realimentación.")
-                            TrackEffects.MOD_PHASER -> Note("Filtros que se desplazan y crean un movimiento giratorio.")
-                            TrackEffects.MOD_TREMOLO -> Note("Sube y baja el volumen de forma rítmica.")
-                            TrackEffects.MOD_DOUBLE -> Note("Coloca una copia ligeramente desfasada a la derecha, como una segunda toma.")
-                            TrackEffects.MOD_ROTARY -> Note("Altavoz giratorio Leslie: bocina y tambor girando con su propio efecto Doppler. Velocidad baja es coral; alta, trémolo.")
+                            TrackEffects.MOD_CHORUS -> SheetNote("Duplica la señal con un retraso que oscila. Da amplitud y brillo.")
+                            TrackEffects.MOD_ENSEMBLE -> SheetNote("Tres voces de chorus desfasadas; más denso y ancho que el chorus simple.")
+                            TrackEffects.MOD_FLANGER -> SheetNote("Barrido metálico por un retraso muy corto con realimentación.")
+                            TrackEffects.MOD_PHASER -> SheetNote("Filtros que se desplazan y crean un movimiento giratorio.")
+                            TrackEffects.MOD_TREMOLO -> SheetNote("Sube y baja el volumen de forma rítmica.")
+                            TrackEffects.MOD_DOUBLE -> SheetNote("Coloca una copia ligeramente desfasada a la derecha, como una segunda toma.")
+                            TrackEffects.MOD_ROTARY -> SheetNote("Altavoz giratorio Leslie: bocina y tambor girando con su propio efecto Doppler. Velocidad baja es coral; alta, trémolo.")
                         }
                         if (fx.modulation != TrackEffects.MOD_OFF) {
                             val rateLabel = if (fx.modulation == TrackEffects.MOD_DOUBLE) {
@@ -751,31 +790,37 @@ fun EffectsDialog(
                             } else {
                                 "%.2f Hz".format(fx.modRateHz())
                             }
-                            FxSlider(if (fx.modulation == TrackEffects.MOD_DOUBLE) "Separación" else "Velocidad", rateLabel, fx.modRate, 0f..1f) { v ->
+                            SheetSlider(if (fx.modulation == TrackEffects.MOD_DOUBLE) "Separación" else "Velocidad", rateLabel, fx.modRate, 0f..1f) { v ->
                                 onChange { it.copy(modRate = v).custom() }
                             }
-                            FxSlider(
-                                if (fx.modulation == TrackEffects.MOD_DOUBLE) "Variación" else "Profundidad",
-                                percent(fx.modDepth), fx.modDepth, 0f..1f
-                            ) { v -> onChange { it.copy(modDepth = v).custom() } }
+                            SheetSlider(if (fx.modulation == TrackEffects.MOD_DOUBLE) "Variación" else "Profundidad", percent(fx.modDepth), fx.modDepth, 0f..1f) { v ->
+                                onChange { it.copy(modDepth = v).custom() }
+                            }
                             if (fx.modulation != TrackEffects.MOD_TREMOLO) {
-                                FxSlider("Mezcla", percent(fx.modMix), fx.modMix, 0f..1f) { v -> onChange { it.copy(modMix = v).custom() } }
+                                SheetSlider("Mezcla", percent(fx.modMix), fx.modMix, 0f..1f) { v -> onChange { it.copy(modMix = v).custom() } }
                             }
                         }
                     }
+                }
 
-                    FxCard {
-                        Text("Eco", style = MaterialTheme.typography.titleMedium)
-                        Chips(delayNames, fx.delay) { type -> onChange { it.withDelay(type) } }
+                Column(section) {
+                    CollapsibleCard(
+                        icon = null,
+                        title = "Eco",
+                        detail = if (fx.delay == TrackEffects.DELAY_OFF) "Apagado" else "${nameOf(delayNames, fx.delay)} · ${fx.delayMillis(bpm).roundToInt()} ms",
+                        expanded = open("delay"),
+                        onToggle = { toggle("delay") }
+                    ) {
+                        OptionGrid(delayNames, fx.delay, 3) { type -> onChange { it.withDelay(type) } }
                         when (fx.delay) {
-                            TrackEffects.DELAY_DIGITAL -> Note("Repeticiones limpias y definidas.")
-                            TrackEffects.DELAY_TAPE -> Note("Repeticiones que se oscurecen y ondulan como una unidad de cinta.")
-                            TrackEffects.DELAY_PING_PONG -> Note("Las repeticiones rebotan entre izquierda y derecha.")
-                            TrackEffects.DELAY_REVERSE -> Note("Reproduce cada fragmento de atrás hacia delante, del largo del tiempo elegido. Con mezcla alta se acerca a una guitarra grabada al revés.")
+                            TrackEffects.DELAY_DIGITAL -> SheetNote("Repeticiones limpias y definidas.")
+                            TrackEffects.DELAY_TAPE -> SheetNote("Repeticiones que se oscurecen y ondulan como una unidad de cinta.")
+                            TrackEffects.DELAY_PING_PONG -> SheetNote("Las repeticiones rebotan entre izquierda y derecha.")
+                            TrackEffects.DELAY_REVERSE -> SheetNote("Reproduce cada fragmento de atrás hacia delante, del largo del tiempo elegido. Con mezcla alta se acerca a una guitarra grabada al revés.")
                         }
                         if (fx.delay != TrackEffects.DELAY_OFF) {
-                            Text("Tiempo · ${fx.delayMillis(bpm).roundToInt()} ms", style = MaterialTheme.typography.labelMedium)
-                            Chips(syncNames, fx.delaySync) { sync ->
+                            SheetGroup("Tiempo · ${fx.delayMillis(bpm).roundToInt()} ms")
+                            OptionGrid(syncNames, fx.delaySync, if (narrow) 2 else 3) { sync ->
                                 onChange {
                                     if (sync == TrackEffects.SYNC_FREE && it.delaySync != TrackEffects.SYNC_FREE) {
                                         it.copy(delaySync = sync, delayMs = it.delayMillis(bpm)).custom()
@@ -785,33 +830,148 @@ fun EffectsDialog(
                                 }
                             }
                             if (fx.delaySync == TrackEffects.SYNC_FREE) {
-                                FxSlider("Milisegundos", "${fx.delayMs.roundToInt()} ms", fx.delayMs, 40f..1500f) { v ->
-                                    onChange { it.copy(delayMs = v).custom() }
-                                }
+                                SheetSlider("Milisegundos", "${fx.delayMs.roundToInt()} ms", fx.delayMs, 40f..1500f) { v -> onChange { it.copy(delayMs = v).custom() } }
                             } else {
-                                Note("Sigue el tempo del proyecto (${bpm.roundToInt()} BPM).")
+                                SheetNote("Sigue el tempo del proyecto (${bpm.roundToInt()} BPM).")
                             }
-                            FxSlider("Repeticiones", percent(fx.delayFeedback / 0.9f), fx.delayFeedback, 0f..0.9f) { v ->
+                            SheetSlider("Repeticiones", percent(fx.delayFeedback / 0.9f), fx.delayFeedback, 0f..0.9f) { v ->
                                 onChange { it.copy(delayFeedback = v).custom() }
                             }
-                            FxSlider("Mezcla", percent(fx.delayMix), fx.delayMix, 0f..1f) { v -> onChange { it.copy(delayMix = v).custom() } }
+                            SheetSlider("Mezcla", percent(fx.delayMix), fx.delayMix, 0f..1f) { v -> onChange { it.copy(delayMix = v).custom() } }
                         }
-                    }
-
-                    Note(
-                        when (fx.kind) {
-                            TrackEffects.KIND_VOCAL -> "Orden de la cadena: afinación automática, filtro de graves, ecualización de voz, control de eses, compresión, modulación y eco. La reverberación del proyecto se suma al final."
-                            TrackEffects.KIND_VOICE -> "Orden de la cadena: reconocimiento de notas, instrumento, mezcla con la guitarra, modulación y eco. La reverberación del proyecto se suma al final."
-                            TrackEffects.KIND_BASS -> "Orden de la cadena: bajo, puerta de ruido, compresor, saturación, amplificador de bajo, modulación y eco."
-                            else -> "Orden de la cadena: guitarra, puerta de ruido, compresor, pedal, amplificador, modulación y eco. La reverberación del proyecto se suma al final."
-                        }
-                    )
                     }
                 }
+
+                Text(
+                    when (fx.kind) {
+                        TrackEffects.KIND_VOCAL -> "Orden de la cadena: afinación automática, filtro de graves, ecualización de voz, control de eses, compresión, modulación y eco. La reverberación del proyecto se suma al final."
+                        TrackEffects.KIND_VOICE -> "Orden de la cadena: reconocimiento de notas, instrumento, mezcla con la guitarra, modulación y eco. La reverberación del proyecto se suma al final."
+                        TrackEffects.KIND_BASS -> "Orden de la cadena: bajo, puerta de ruido, compresor, saturación, amplificador de bajo, modulación y eco."
+                        else -> "Orden de la cadena: guitarra, puerta de ruido, compresor, pedal, amplificador, modulación y eco. La reverberación del proyecto se suma al final."
+                    },
+                    color = St.Tenue,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = section.padding(horizontal = 8.dp)
+                )
             }
         }
     }
 }
+
+@Composable
+private fun PlaybackBar(meters: State<Meters>, sampleRate: Int, canPlay: Boolean, onPlay: () -> Unit) {
+    val playing by remember(meters) { derivedStateOf { meters.value.transport != NativeEngine.TRANSPORT_STOPPED } }
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        SheetButton(
+            if (playing) "Detener" else "Reproducir",
+            Modifier.heightIn(min = 44.dp),
+            enabled = canPlay || playing,
+            accent = playing,
+            icon = if (playing) R.drawable.st_stop else R.drawable.st_play,
+            onClick = onPlay
+        )
+        Spacer(Modifier.weight(1f))
+        PlaybackClock(meters, sampleRate)
+    }
+}
+
+@Composable
+private fun PlaybackClock(meters: State<Meters>, sampleRate: Int) {
+    val seconds by remember(meters, sampleRate) {
+        derivedStateOf { (meters.value.position.coerceAtLeast(0L) / (sampleRate / 10).coerceAtLeast(1)) }
+    }
+    Text(
+        formatTime(seconds * (sampleRate / 10).coerceAtLeast(1), sampleRate),
+        color = St.Verde,
+        fontSize = 17.sp,
+        fontWeight = FontWeight.SemiBold,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+    )
+}
+
+@Composable
+private fun PresetsCard(
+    presets: List<EffectPreset>,
+    currentStyle: String,
+    narrow: Boolean,
+    onApply: (EffectPreset) -> Unit,
+    onRename: (String) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    var managing by rememberSaveable { mutableStateOf(false) }
+    SheetCard {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            SheetTitle("Mis ajustes", Modifier.weight(1f))
+            if (presets.isNotEmpty()) {
+                SheetButton(if (managing) "Listo" else "Administrar", padding = 12.dp, accent = managing) { managing = !managing }
+            }
+        }
+        if (presets.isEmpty()) {
+            SheetNote("Cuando tengas una configuración que te guste, toca Guardar ajuste arriba. Quedará aquí para aplicarla con un toque en otras pistas y proyectos.")
+        } else if (managing) {
+            presets.forEachIndexed { index, preset ->
+                if (index > 0) SheetDivider()
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(preset.name, color = St.Texto, fontSize = 14.5.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(nameOf(kindNames, preset.kind), color = St.Tenue, fontSize = 12.5.sp)
+                    }
+                    SheetButton("Renombrar", padding = 12.dp) { onRename(preset.id) }
+                    IconButton(onClick = { onDelete(preset.id) }) {
+                        Icon(painterResource(R.drawable.st_delete), contentDescription = "Eliminar ${preset.name}", tint = St.RojoTexto, modifier = Modifier.size(22.dp))
+                    }
+                }
+            }
+        } else {
+            kindNames.forEach { (kind, label) ->
+                val group = presets.filter { it.kind == kind }
+                if (group.isNotEmpty()) {
+                    SheetGroup(label)
+                    val selected = group.indexOfFirst { it.styleId == currentStyle }
+                    OptionGrid(group.mapIndexed { i, p -> i to p.name }, selected, if (narrow) 2 else 3) { i -> onApply(group[i]) }
+                }
+            }
+            presets.firstOrNull { it.styleId == currentStyle }?.let { SheetNote(effectsSummary(it.effects)) }
+        }
+    }
+}
+
+@Composable
+private fun Preparing(text: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(vertical = 2.dp)) {
+        CircularProgressIndicator(color = St.Verde, trackColor = St.Boton, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+        Text(text, color = St.Verde, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun OptionGrid(options: List<Pair<Int, String>>, selected: Int, columns: Int, onSelect: (Int) -> Unit) {
+    val count = columns.coerceIn(1, maxOf(1, options.size))
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        options.chunked(count).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+                row.forEach { (value, label) ->
+                    OptionButton(
+                        text = label,
+                        selected = selected == value,
+                        enabled = true,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        padding = 6.dp
+                    ) { onSelect(value) }
+                }
+                repeat(count - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+private fun nameOf(options: List<Pair<Int, String>>, value: Int): String = options.firstOrNull { it.first == value }?.second ?: ""
 
 @Composable
 private fun PresetNameDialog(
@@ -827,58 +987,37 @@ private fun PresetNameDialog(
     val clashes = name.isNotBlank() && conflict(name)
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = St.Superficie,
+        titleContentColor = St.Texto,
+        textContentColor = St.Tenue,
         title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                description?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                OutlinedTextField(value = name, onValueChange = { name = it.take(40) }, singleLine = true, label = { Text("Nombre") })
-                if (clashes) Text("Ya existe un ajuste con ese nombre; se reemplazará.", style = MaterialTheme.typography.bodySmall)
+                description?.let { Text(it, fontSize = 13.5.sp, lineHeight = 19.sp) }
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(40) },
+                    singleLine = true,
+                    label = { Text("Nombre") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = St.Verde,
+                        unfocusedBorderColor = St.BordeBoton,
+                        focusedLabelColor = St.Verde,
+                        unfocusedLabelColor = St.Tenue,
+                        cursorColor = St.Verde,
+                        focusedTextColor = St.Texto,
+                        unfocusedTextColor = St.Texto
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (clashes) Text("Ya existe un ajuste con ese nombre; se reemplazará.", color = St.Ambar, fontSize = 13.sp)
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(name) }, enabled = name.isNotBlank()) { Text(if (clashes && confirm == "Guardar") "Reemplazar" else confirm) }
+            SheetButton(if (clashes && confirm == "Guardar") "Reemplazar" else confirm, enabled = name.isNotBlank(), accent = true) { onConfirm(name) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+        dismissButton = { SheetButton("Cancelar", onClick = onDismiss) }
     )
-}
-
-@Composable
-private fun FxCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun Chips(options: List<Pair<Int, String>>, selected: Int, onSelect: (Int) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        options.forEach { (value, label) ->
-            FilterChip(selected = selected == value, onClick = { onSelect(value) }, label = { Text(label) })
-        }
-    }
-}
-
-@Composable
-private fun Note(text: String) {
-    Text(text, style = MaterialTheme.typography.bodySmall)
-}
-
-@Composable
-private fun FxSlider(
-    label: String,
-    valueLabel: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    onValue: (Float) -> Unit
-) {
-    Column {
-        Row {
-            Text(label, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-            Text(valueLabel, style = MaterialTheme.typography.labelMedium)
-        }
-        StepSlider(value = value, onValueChange = onValue, valueRange = range)
-    }
 }
 
 private fun percent(value: Float): String = "${(value * 100).roundToInt()} %"

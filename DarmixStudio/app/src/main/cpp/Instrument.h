@@ -71,6 +71,7 @@ public:
     static SoundBank &shared();
 
     void setProvider(std::function<std::vector<uint8_t>()> provider);
+    bool prepare(int32_t sampleRate);
     bool render(const std::vector<NoteEvent> &notes, const InstrumentSpec &spec, float dynamics, float tuneCents, int32_t sampleRate,
                 size_t length, std::vector<float> &left, std::vector<float> &right);
 

@@ -2,27 +2,15 @@ package com.darmix.darmixstudio.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,9 +24,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.sp
+import com.darmix.darmixstudio.R
 import com.darmix.darmixstudio.data.DrumPart
 import com.darmix.darmixstudio.data.Drums
 import com.darmix.darmixstudio.data.Project
@@ -54,7 +47,7 @@ private const val LENGTH_CUSTOM = 2
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DrumsDialog(
+fun DrumsPage(
     project: Project,
     cursor: Long,
     track: TrackModel?,
@@ -134,278 +127,320 @@ fun DrumsDialog(
         )
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize()) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 8.dp)
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text(if (track == null) "Nueva batería" else "Editar batería", style = MaterialTheme.typography.titleLarge)
-                        Text("Ritmos programados que siguen el metrónomo del proyecto", style = MaterialTheme.typography.bodySmall)
+    val save: () -> Unit = save@{
+        val selected = chosen ?: return@save
+        onStopPreview()
+        onSave(
+            DrumPart(
+                style = selected.id,
+                bpm = bpm,
+                startBar = startBar,
+                bars = bars,
+                fillEvery = fillEvery,
+                crashStart = crashStart,
+                ending = ending,
+                sticks = sticks && startBar > 0,
+                sticksInTake = sticksInTake,
+                kit = kit,
+                seed = existing?.seed ?: 1
+            )
+        )
+    }
+    val changeTempo: (Float) -> Unit = { value ->
+        bpm = value.coerceIn(30f, 300f)
+        listen()
+    }
+
+    StudioPage(
+        title = if (track == null) "Nueva batería" else "Editar batería",
+        subtitle = "Ritmos programados que siguen el metrónomo del proyecto",
+        onClose = onDismiss,
+        footer = {
+            SheetButton(
+                if (track == null) "Crear batería" else "Actualizar batería",
+                Modifier.fillMaxWidth().heightIn(min = 50.dp),
+                enabled = bars > 0 && chosen != null,
+                accent = true,
+                onClick = save
+            )
+        }
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            val section = Modifier.widthIn(max = 760.dp)
+            Column(section) {
+                SheetCard("Estilo") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Drums.categories.forEach { c ->
+                            OptionButton(text = c, selected = category == c, enabled = true, modifier = Modifier.weight(1f)) { category = c }
+                        }
                     }
-                    TextButton(onClick = onDismiss) { Text("Cancelar") }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    ) {
+                        Drums.styles.filter { it.category == category }.forEach { s ->
+                            OptionButton(text = s.name, selected = styleId == s.id, enabled = true, padding = 14.dp) {
+                                styleId = s.id
+                                if (recorded.isEmpty()) bpm = s.bpm
+                                listen()
+                            }
+                        }
+                    }
+                    if (chosen != null) {
+                        Text(
+                            buildAnnotatedString {
+                                append("Inspirado en ")
+                                withStyle(SpanStyle(color = St.Texto, fontWeight = FontWeight.SemiBold)) { append(chosen.reference) }
+                                append(" · tempo original ${chosen.bpm.roundToInt()} BPM")
+                            },
+                            color = St.Tenue,
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                        SheetNote(chosen.description)
+                        SheetButton("Escuchar de nuevo", icon = R.drawable.st_speaker, onClick = listen)
+                    } else {
+                        SheetNote("Elige un estilo para escuchar cómo suena; se reproducen unos segundos.")
+                    }
                 }
-                HorizontalDivider()
-                Column(
-                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    DrumCard {
-                        Text("Estilo", style = MaterialTheme.typography.titleMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Drums.categories.forEach { c ->
-                                FilterChip(selected = category == c, onClick = { category = c }, label = { Text(c) })
-                            }
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Drums.styles.filter { it.category == category }.forEach { s ->
-                                FilterChip(
-                                    selected = styleId == s.id,
-                                    onClick = {
-                                        styleId = s.id
-                                        if (recorded.isEmpty()) bpm = s.bpm
-                                        listen()
-                                    },
-                                    label = { Text(s.name) }
-                                )
-                            }
-                        }
-                        if (chosen != null) {
-                            Text("Inspirado en ${chosen.reference} · tempo original ${chosen.bpm.roundToInt()} BPM", style = MaterialTheme.typography.labelMedium)
-                            Text(chosen.description, style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = listen, contentPadding = DrumPadding) { Text("Escuchar de nuevo") }
-                        } else {
-                            Text("Elige un estilo para escuchar cómo suena; se reproducen unos segundos.", style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
+            }
 
-                    DrumCard {
-                        Text("Tempo", style = MaterialTheme.typography.titleMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
-                            listOf(-5f, -1f).forEach { d ->
-                                OutlinedButton(onClick = { bpm = (bpm + d).coerceIn(30f, 300f); listen() }, contentPadding = DrumPadding) {
-                                    Text(if (d < -1f) "−5" else "−1")
-                                }
-                            }
-                            Text(
-                                "${bpm.roundToInt()} BPM",
-                                style = MaterialTheme.typography.titleMedium,
-                                modifier = Modifier.align(Alignment.CenterVertically).padding(horizontal = 4.dp)
-                            )
-                            listOf(1f, 5f).forEach { d ->
-                                OutlinedButton(onClick = { bpm = (bpm + d).coerceIn(30f, 300f); listen() }, contentPadding = DrumPadding) {
-                                    Text(if (d > 1f) "+5" else "+1")
-                                }
-                            }
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (chosen != null) {
-                                FilterChip(selected = bpm == chosen.bpm, onClick = { bpm = chosen.bpm; listen() }, label = { Text("Original · ${chosen.bpm.roundToInt()}") })
-                            }
-                            FilterChip(selected = bpm == project.bpm, onClick = { bpm = project.bpm; listen() }, label = { Text("Proyecto · ${project.bpm.roundToInt()}") })
-                        }
-                        Text(
-                            if (tempoDiffers) "Al guardar, el metrónomo del proyecto pasará a ${bpm.roundToInt()} BPM. Las pistas que ya grabaste o importaste no cambian de velocidad, así que la batería solo coincidirá con ellas si están a este tempo."
-                            else "Al guardar, el metrónomo queda en este tempo para que grabes encima de la batería.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (othersRetimed) {
-                            Text(
-                                "Las demás baterías del proyecto también pasarán a ${bpm.roundToInt()} BPM para seguir alineadas con el metrónomo; conservan su estilo y sus compases.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        if (project.beatsPerBar != 4 && project.tracks.isNotEmpty()) {
-                            Text(
-                                "Los ritmos son de cuatro tiempos: el compás del proyecto pasará de ${project.beatsPerBar}/4 a 4/4.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-
-                    DrumCard {
-                        Text("Inicio", style = MaterialTheme.typography.titleMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(selected = startBar == minBar, onClick = { startBar = minBar }, label = { Text("Desde el principio") })
-                            FilterChip(
-                                selected = startBar == cursorBar && cursorBar > minBar,
-                                onClick = { startBar = maxOf(minBar, cursorBar) },
-                                label = { Text("En el cursor") }
-                            )
-                            if (loopBar != null) {
-                                FilterChip(
-                                    selected = startBar == loopBar && loopBar > minBar,
-                                    onClick = { startBar = maxOf(minBar, loopBar) },
-                                    label = { Text("Inicio del bucle") }
-                                )
-                            }
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
-                            OutlinedButton(onClick = { startBar = maxOf(minBar, startBar - 1) }, contentPadding = DrumPadding) { Text("−1") }
-                            Text(
-                                "Compás ${startBar + 1} · ${formatTime(startFrame, rate)}",
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.align(Alignment.CenterVertically).padding(horizontal = 4.dp)
-                            )
-                            OutlinedButton(onClick = { startBar += 1 }, contentPadding = DrumPadding) { Text("+1") }
-                        }
-                        Text(
-                            if (sticks) "La batería arranca justo en un compás del metrónomo y las baquetas suenan en el compás anterior, el ${startBar}. Por eso, con baquetas, lo más pronto que puede entrar es el compás 2."
-                            else "La batería arranca justo en un compás del metrónomo. La opción En el cursor toma el compás más cercano a la posición actual.",
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
-
-                    DrumCard {
-                        Text("Duración", style = MaterialTheme.typography.titleMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (recorded.isNotEmpty()) {
-                                FilterChip(selected = lengthMode == LENGTH_TRACKS, onClick = { lengthMode = LENGTH_TRACKS }, label = { Text("Hasta el final de las pistas") })
-                            }
-                            if (project.hasLoop) {
-                                FilterChip(selected = lengthMode == LENGTH_LOOP, onClick = { lengthMode = LENGTH_LOOP }, label = { Text("Hasta el fin del bucle") })
-                            }
-                            FilterChip(
-                                selected = lengthMode == LENGTH_CUSTOM,
-                                onClick = {
-                                    if (lengthMode != LENGTH_CUSTOM && bars > 0) customBars = bars
-                                    lengthMode = LENGTH_CUSTOM
-                                },
-                                label = { Text("Elegir compases") }
-                            )
-                        }
-                        if (lengthMode == LENGTH_CUSTOM) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.Center) {
-                                OutlinedButton(onClick = { customBars = maxOf(1, customBars - 4) }, contentPadding = DrumPadding) { Text("−4") }
-                                OutlinedButton(onClick = { customBars = maxOf(1, customBars - 1) }, contentPadding = DrumPadding) { Text("−1") }
-                                OutlinedButton(onClick = { customBars = minOf(999, customBars + 1) }, contentPadding = DrumPadding) { Text("+1") }
-                                OutlinedButton(onClick = { customBars = minOf(999, customBars + 4) }, contentPadding = DrumPadding) { Text("+4") }
-                            }
-                        }
-                        Text(
-                            if (bars > 0) "$bars compases · ${formatTime((bars * barFrames).roundToLong(), rate)}, termina en ${formatTime(rangeEnd, rate)}"
-                            else "La sección elegida queda antes del inicio; mueve el inicio o elige los compases.",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        if (overlapping.isNotEmpty() && bars > 0) {
-                            Text(
-                                "Coincide en el tiempo con ${overlapping.joinToString(", ") { it.name }}. Si no quieres que suenen las dos a la vez, cambia el inicio o la duración.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
-                    }
-
-                    DrumCard {
-                        Text("Arreglo", style = MaterialTheme.typography.titleMedium)
-                        Text("Remates", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(4 to "Cada 4 compases", 8 to "Cada 8 compases", 0 to "Sin remates").forEach { (value, label) ->
-                                FilterChip(selected = fillEvery == value, onClick = { fillEvery = value; listen() }, label = { Text(label) })
-                            }
-                        }
-                        DrumOption("Platillo al entrar", "Marca el primer compás con platillo y bombo.", crashStart) { crashStart = it; listen() }
-                        DrumOption("Final con platillo", "Remata el último compás y cierra con un golpe de platillo.", ending) { ending = it }
-                        DrumOption(
-                            "Cuenta con baquetas",
-                            "Cuatro golpes de baquetas en el compás anterior a la entrada de la batería. Ocupan el lugar de la cuenta del metrónomo.",
-                            sticks
-                        ) { on ->
-                            sticks = on
-                            if (on && startBar == 0) {
-                                startBar = 1
-                                movedForSticks = true
-                            } else if (!on && movedForSticks && startBar == 1) {
-                                startBar = 0
-                                movedForSticks = false
-                            }
-                            listen()
-                        }
-                        if (sticks) {
-                            Text("Al grabar desde las baquetas", style = MaterialTheme.typography.labelMedium)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(selected = !sticksInTake, onClick = { sticksInTake = false }, label = { Text("Grabar cuando entra la batería") })
-                                FilterChip(selected = sticksInTake, onClick = { sticksInTake = true }, label = { Text("Grabar también las baquetas") })
-                            }
-                            Text(
-                                if (sticksInTake) "La grabación arranca con el primer golpe de baquetas, sin cuenta del metrónomo. Útil si entras tocando junto con la cuenta."
-                                else "Escuchas las baquetas como cuenta y la grabación empieza justo en el primer tiempo de la batería; la cuenta no queda en tu toma.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            if (project.countInBars > 0) {
-                                Text(
-                                    "Al guardar se apaga la cuenta previa del metrónomo para que no cuenten los dos.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.tertiary
-                                )
-                            }
-                        }
-                        Text("Batería", style = MaterialTheme.typography.labelMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = kit < 0,
-                                onClick = { kit = -1; listen() },
-                                label = { Text(if (chosen != null) "La del estilo · ${Drums.kitName(chosen.kit)}" else "La del estilo") }
-                            )
-                            Drums.kits.forEach { k ->
-                                FilterChip(selected = kit == k.program, onClick = { kit = k.program; listen() }, label = { Text(k.name) })
-                            }
-                        }
-                    }
-
-                    Button(
-                        onClick = {
-                            val selected = chosen ?: return@Button
-                            onStopPreview()
-                            onSave(
-                                DrumPart(
-                                    style = selected.id,
-                                    bpm = bpm,
-                                    startBar = startBar,
-                                    bars = bars,
-                                    fillEvery = fillEvery,
-                                    crashStart = crashStart,
-                                    ending = ending,
-                                    sticks = sticks && startBar > 0,
-                                    sticksInTake = sticksInTake,
-                                    kit = kit,
-                                    seed = existing?.seed ?: 1
-                                )
-                            )
-                        },
-                        enabled = bars > 0 && chosen != null,
-                        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
-                    ) { Text(if (track == null) "Crear batería" else "Actualizar batería") }
+            Column(section) {
+                SheetCard("Tempo") {
                     Text(
-                        "La batería se agrega como una pista más: tiene volumen, paneo, reverberación, silencio, solo, recorte y fundidos, y se exporta con la mezcla o por separado.",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()
+                        "${bpm.roundToInt()} BPM",
+                        color = St.Texto,
+                        fontSize = 34.sp,
+                        lineHeight = 40.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(-5f to "−5", -1f to "−1", 1f to "+1", 5f to "+5").forEach { (amount, label) ->
+                            SheetButton(label, Modifier.weight(1f).heightIn(min = 44.dp), padding = 2.dp) { changeTempo(bpm + amount) }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (chosen != null) {
+                            OptionButton(
+                                text = "Original · ${chosen.bpm.roundToInt()}",
+                                selected = bpm == chosen.bpm,
+                                enabled = true,
+                                modifier = Modifier.weight(1f)
+                            ) { changeTempo(chosen.bpm) }
+                        }
+                        OptionButton(
+                            text = "Proyecto · ${project.bpm.roundToInt()}",
+                            selected = bpm == project.bpm,
+                            enabled = true,
+                            modifier = Modifier.weight(1f)
+                        ) { changeTempo(project.bpm) }
+                    }
+                    if (tempoDiffers) {
+                        StudioNotice(
+                            "Al guardar, el metrónomo del proyecto pasará a ${bpm.roundToInt()} BPM. Las pistas que ya grabaste o importaste no cambian de velocidad, así que la batería solo coincidirá con ellas si están a este tempo.",
+                            St.Ambar
+                        )
+                    } else {
+                        SheetNote("Al guardar, el metrónomo queda en este tempo para que grabes encima de la batería.")
+                    }
+                    if (othersRetimed) {
+                        StudioNotice(
+                            "Las demás baterías del proyecto también pasarán a ${bpm.roundToInt()} BPM para seguir alineadas con el metrónomo; conservan su estilo y sus compases.",
+                            St.Ambar
+                        )
+                    }
+                    if (project.beatsPerBar != 4 && project.tracks.isNotEmpty()) {
+                        StudioNotice("Los ritmos son de cuatro tiempos: el compás del proyecto pasará de ${project.beatsPerBar}/4 a 4/4.", St.Ambar)
+                    }
+                }
+            }
+
+            Column(section) {
+                SheetCard("Inicio") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OptionButton("Desde el principio", startBar == minBar, true, Modifier.weight(1f)) { startBar = minBar }
+                        OptionButton("En el cursor", startBar == cursorBar && cursorBar > minBar, true, Modifier.weight(1f)) {
+                            startBar = maxOf(minBar, cursorBar)
+                        }
+                        if (loopBar != null) {
+                            OptionButton("Inicio del bucle", startBar == loopBar && loopBar > minBar, true, Modifier.weight(1f)) {
+                                startBar = maxOf(minBar, loopBar)
+                            }
+                        }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                    ) {
+                        Text(
+                            "Compás ${startBar + 1} · ${formatTime(startFrame, rate)}",
+                            color = St.Texto,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        SheetButton("−1", Modifier.width(56.dp).heightIn(min = 44.dp), enabled = startBar > minBar, padding = 2.dp) {
+                            startBar = maxOf(minBar, startBar - 1)
+                        }
+                        SheetButton("+1", Modifier.width(56.dp).heightIn(min = 44.dp), padding = 2.dp) { startBar += 1 }
+                    }
+                    SheetNote(
+                        if (sticks) "La batería arranca justo en un compás del metrónomo y las baquetas suenan en el compás anterior, el $startBar. Por eso, con baquetas, lo más pronto que puede entrar es el compás 2."
+                        else "La batería arranca justo en un compás del metrónomo. La opción En el cursor toma el compás más cercano a la posición actual."
                     )
                 }
             }
+
+            Column(section) {
+                SheetCard("Duración") {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (recorded.isNotEmpty()) {
+                            OptionButton("Hasta el final de las pistas", lengthMode == LENGTH_TRACKS, true, Modifier.weight(1f)) {
+                                lengthMode = LENGTH_TRACKS
+                            }
+                        }
+                        if (project.hasLoop) {
+                            OptionButton("Hasta el fin del bucle", lengthMode == LENGTH_LOOP, true, Modifier.weight(1f)) {
+                                lengthMode = LENGTH_LOOP
+                            }
+                        }
+                        OptionButton("Elegir compases", lengthMode == LENGTH_CUSTOM, true, Modifier.weight(1f)) {
+                            if (lengthMode != LENGTH_CUSTOM && bars > 0) customBars = bars
+                            lengthMode = LENGTH_CUSTOM
+                        }
+                    }
+                    if (lengthMode == LENGTH_CUSTOM) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                        ) {
+                            SheetButton("−4", Modifier.weight(1f).heightIn(min = 44.dp), enabled = customBars > 1, padding = 2.dp) {
+                                customBars = maxOf(1, customBars - 4)
+                            }
+                            SheetButton("−1", Modifier.weight(1f).heightIn(min = 44.dp), enabled = customBars > 1, padding = 2.dp) {
+                                customBars = maxOf(1, customBars - 1)
+                            }
+                            Text(
+                                "$customBars",
+                                color = St.Texto,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.weight(1f)
+                            )
+                            SheetButton("+1", Modifier.weight(1f).heightIn(min = 44.dp), enabled = customBars < 999, padding = 2.dp) {
+                                customBars = minOf(999, customBars + 1)
+                            }
+                            SheetButton("+4", Modifier.weight(1f).heightIn(min = 44.dp), enabled = customBars < 999, padding = 2.dp) {
+                                customBars = minOf(999, customBars + 4)
+                            }
+                        }
+                    }
+                    if (bars > 0) {
+                        Text(
+                            "$bars compases · ${formatTime((bars * barFrames).roundToLong(), rate)}, termina en ${formatTime(rangeEnd, rate)}",
+                            color = St.Verde,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(top = 4.dp)
+                        )
+                    } else {
+                        StudioNotice("La sección elegida queda antes del inicio; mueve el inicio o elige los compases.", St.Ambar)
+                    }
+                    if (overlapping.isNotEmpty() && bars > 0) {
+                        StudioNotice(
+                            "Coincide en el tiempo con ${overlapping.joinToString(", ") { it.name }}. Si no quieres que suenen las dos a la vez, cambia el inicio o la duración.",
+                            St.Ambar
+                        )
+                    }
+                }
+            }
+
+            Column(section) {
+                SheetCard("Arreglo") {
+                    SheetGroup("Remates")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        listOf(4 to "Cada 4 compases", 8 to "Cada 8 compases", 0 to "Sin remates").forEach { (value, label) ->
+                            OptionButton(label, fillEvery == value, true, Modifier.weight(1f)) {
+                                fillEvery = value
+                                listen()
+                            }
+                        }
+                    }
+                    SheetDivider()
+                    SheetSwitchRow("Platillo al entrar", crashStart, { on ->
+                        crashStart = on
+                        listen()
+                    }, note = "Marca el primer compás con platillo y bombo.")
+                    SheetSwitchRow("Final con platillo", ending, { on -> ending = on }, note = "Remata el último compás y cierra con un golpe de platillo.")
+                    SheetSwitchRow("Cuenta con baquetas", sticks, { on ->
+                        sticks = on
+                        if (on && startBar == 0) {
+                            startBar = 1
+                            movedForSticks = true
+                        } else if (!on && movedForSticks && startBar == 1) {
+                            startBar = 0
+                            movedForSticks = false
+                        }
+                        listen()
+                    }, note = "Cuatro golpes de baquetas en el compás anterior a la entrada de la batería. Ocupan el lugar de la cuenta del metrónomo.")
+                    if (sticks) {
+                        SheetGroup("Al grabar desde las baquetas")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OptionButton("Grabar cuando entra la batería", !sticksInTake, true, Modifier.weight(1f)) { sticksInTake = false }
+                            OptionButton("Grabar también las baquetas", sticksInTake, true, Modifier.weight(1f)) { sticksInTake = true }
+                        }
+                        SheetNote(
+                            if (sticksInTake) "La grabación arranca con el primer golpe de baquetas, sin cuenta del metrónomo. Útil si entras tocando junto con la cuenta."
+                            else "Escuchas las baquetas como cuenta y la grabación empieza justo en el primer tiempo de la batería; la cuenta no queda en tu toma."
+                        )
+                        if (project.countInBars > 0) {
+                            StudioNotice("Al guardar se apaga la cuenta previa del metrónomo para que no cuenten los dos.", St.Ambar)
+                        }
+                    }
+                    SheetDivider()
+                    SheetGroup("Batería")
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        OptionButton(
+                            text = if (chosen != null) "La del estilo · ${Drums.kitName(chosen.kit)}" else "La del estilo",
+                            selected = kit < 0,
+                            enabled = true,
+                            padding = 14.dp
+                        ) {
+                            kit = -1
+                            listen()
+                        }
+                        Drums.kits.forEach { k ->
+                            OptionButton(text = k.name, selected = kit == k.program, enabled = true, padding = 14.dp) {
+                                kit = k.program
+                                listen()
+                            }
+                        }
+                    }
+                }
+            }
+
+            Text(
+                "La batería se agrega como una pista más: tiene volumen, paneo, reverberación, silencio, solo, recorte y fundidos, y se exporta con la mezcla o por separado.",
+                color = St.Tenue,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                textAlign = TextAlign.Center,
+                modifier = section.fillMaxWidth().padding(horizontal = 8.dp)
+            )
         }
-    }
-}
-
-private val DrumPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-
-@Composable
-private fun DrumCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(modifier = Modifier.widthIn(max = 760.dp).fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
-    }
-}
-
-@Composable
-private fun DrumOption(title: String, detail: String, checked: Boolean, enabled: Boolean = true, onChecked: (Boolean) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyMedium)
-            Text(detail, style = MaterialTheme.typography.bodySmall)
-        }
-        Switch(checked = checked, onCheckedChange = onChecked, enabled = enabled)
     }
 }

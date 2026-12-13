@@ -51,6 +51,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -67,8 +69,8 @@ enum class CalibrationPhase { Idle, Running, Analyzing }
 
 sealed interface ExportState {
     data object Idle : ExportState
-    data object Running : ExportState
-    data class Done(val outcome: ExportOutcome) : ExportState
+    data class Running(val cancelling: Boolean = false) : ExportState
+    data class Done(val outcome: ExportOutcome, val saving: Boolean = false, val savedTo: String? = null) : ExportState
     data class Failed(val reason: String) : ExportState
 }
 
@@ -79,6 +81,8 @@ data class StudioUiState(
     val permissionDenied: Boolean = false,
     val cursor: Long = 0L,
     val recordingTrackId: Int? = null,
+    val takeFrom: Long = 0L,
+    val takeCountIn: Long = 0L,
     val calibration: CalibrationPhase = CalibrationPhase.Idle,
     val message: String? = null,
     val peaks: Map<Int, FloatArray> = emptyMap(),
@@ -115,6 +119,12 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     val meters: StateFlow<Meters> = _meters.asStateFlow()
 
     private val tunerPrefs = app.getSharedPreferences("tuner", Context.MODE_PRIVATE)
+    private val exportPrefs = app.getSharedPreferences("export", Context.MODE_PRIVATE)
+    private val _exportProgress = MutableStateFlow(0f)
+    val exportProgress: StateFlow<Float> = _exportProgress.asStateFlow()
+    private val exportCancelled = AtomicBoolean(false)
+    val lastExportFolder: Uri?
+        get() = exportPrefs.getString("folder", null)?.let { runCatching { Uri.parse(it) }.getOrNull() }
     private val _tuner = MutableStateFlow(TunerState(reference = tunerPrefs.getFloat("reference", Tuning.DEFAULT_REFERENCE)))
     val tuner: StateFlow<TunerState> = _tuner.asStateFlow()
     private var tunerJob: Job? = null
@@ -143,8 +153,8 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     private var wakeLock: PowerManager.WakeLock? = null
     private val audioGuard = AudioGuard(
         app,
-        onFocusLost = { interrupt("Otra aplicación o una llamada tomó el audio del teléfono, por eso se detuvo.") },
-        onOutputRemoved = { interrupt("Se desconectaron los audífonos y se detuvo para que no suene por la bocina.") }
+        onFocusLost = { interrupt("Otra app o una llamada tomó el audio; se detuvo.") },
+        onOutputRemoved = { interrupt("Se desconectaron los audífonos; se detuvo.") }
     )
     private var engineOpened = false
     private val processingJobs = mutableMapOf<Int, Job>()
@@ -202,7 +212,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
                     selectedInputId = engine.preferredInputId,
                     message = when {
                         result != 0 -> "No se pudo iniciar el audio (código $result)"
-                        !nativeCurrent -> "La parte nativa del motor de audio no está actualizada: los efectos no van a sonar completos. En Android Studio usa Build › Clean Project y después Run."
+                        !nativeCurrent -> "El motor de audio no está actualizado. Usa Build › Clean Project y Run."
                         else -> null
                     }
                 )
@@ -220,6 +230,19 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
 
     fun dismissMessage() {
         _ui.update { it.copy(message = null) }
+    }
+
+    fun showMessage(text: String) {
+        _ui.update { it.copy(message = text) }
+    }
+
+    fun moveTrack(id: Int, deltaFrames: Long) {
+        if (deltaFrames == 0L || pendingTake != null || isCalibrating) return
+        val track = project?.tracks?.firstOrNull { it.id == id } ?: return
+        if (track.drums != null) return
+        val delta = max(deltaFrames, -(track.startFrame + track.clipStart))
+        if (delta == 0L) return
+        updateTrack(id) { it.copy(startFrame = it.startFrame + delta, measuredStartFrame = it.measuredStartFrame + delta) }
     }
 
     private fun startPolling() {
@@ -265,7 +288,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
                 lastTransport = transport
                 if (++tick % 30 == 0) {
                     if (pendingTake != null && transport == NativeEngine.TRANSPORT_RECORDING && app.filesDir.usableSpace < STOP_FREE_BYTES) {
-                        _ui.update { it.copy(message = "Se detuvo la grabación porque el almacenamiento del teléfono se llenó. Lo grabado hasta ese momento se conserva.") }
+                        _ui.update { it.copy(message = "Almacenamiento lleno: la grabación se detuvo y lo grabado se conservó.") }
                         stopRecording()
                     }
                     ensureOctaves()
@@ -323,11 +346,6 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         if (NativeEngine.transport() == NativeEngine.TRANSPORT_PLAYING) NativeEngine.play(target)
     }
 
-    fun seekBy(seconds: Double) {
-        val base = if (isStopped) _ui.value.cursor else NativeEngine.position()
-        seek(base + (seconds * sampleRate).roundToLong())
-    }
-
     private val editPosition: Long get() = if (isStopped) _ui.value.cursor else NativeEngine.position()
 
     fun trimStartHere(id: Int) {
@@ -355,7 +373,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         viewModelScope.launch {
             val range = withContext(Dispatchers.Default) { NativeEngine.detectActivity(file.absolutePath) }
             if (range.getOrElse(0) { 0L } != 1L) {
-                _ui.update { it.copy(message = "No se detectó guitarra clara en ${track.name}; la pista se dejó igual") }
+                _ui.update { it.copy(message = "No se detectó guitarra en ${track.name}; no se recortó.") }
                 return@launch
             }
             val minimumFadeIn = (sampleRate * 0.010).roundToLong()
@@ -372,7 +390,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             val updated = project?.tracks?.firstOrNull { it.id == id } ?: return@launch
             _ui.update {
                 it.copy(
-                    message = "Recorte automático en ${updated.name}: se escucha de ${formatTime(updated.visibleStart, sampleRate)} a ${formatTime(updated.visibleEnd, sampleRate)}"
+                    message = "${updated.name} recortada: ${formatTime(updated.visibleStart, sampleRate)} – ${formatTime(updated.visibleEnd, sampleRate)}"
                 )
             }
         }
@@ -474,7 +492,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         val joined = if (sources.size == 1) sources[0] else sources.dropLast(1).joinToString(", ") + " y " + sources.last()
         val verb = if (sources.size == 1) "suena" else "suenan"
         _ui.update {
-            it.copy(message = "${joined.replaceFirstChar { c -> c.uppercase() }} $verb por la bocina y el micrófono lo graba junto con tu guitarra. Para una toma limpia usa audífonos.")
+            it.copy(message = "${joined.replaceFirstChar { c -> c.uppercase() }} $verb por la bocina y se graba contigo. Usa audífonos.")
         }
     }
 
@@ -493,7 +511,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             }
             if (song == null) {
                 file.delete()
-                _ui.update { it.copy(songImport = null, message = "No se pudo leer esa canción. Prueba con un archivo MP3, M4A, WAV, FLAC u OGG guardado en el teléfono.") }
+                _ui.update { it.copy(songImport = null, message = "No se pudo leer la canción. Usa MP3, M4A, WAV, FLAC u OGG.") }
                 return@launch
             }
             val gain = if (song.loudness > -70.0) (-20.0 - song.loudness).toFloat().coerceIn(-24f, 6f) else 0f
@@ -512,13 +530,13 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             val loaded = withContext(Dispatchers.IO) { engine.loadTrack(track, repository.takesDir(p.id)) }
             if (!loaded) {
                 file.delete()
-                _ui.update { it.copy(songImport = null, message = "No se pudo cargar la canción") }
+                _ui.update { it.copy(songImport = null, message = "No se pudo cargar la canción.") }
                 return@launch
             }
             updateProject { proj -> proj.copy(nextTrackId = maxOf(proj.nextTrackId, id + 1), tracks = proj.tracks + track) }
             project?.let { refreshPeaks(it) }
-            val tempo = if (song.bpm > 0.0) " Tempo detectado: ${"%.1f".format(song.bpm)} BPM; puedes pasarlo al metrónomo desde la tarjeta de la canción." else ""
-            _ui.update { it.copy(songImport = null, message = "${song.title} se agregó como música de fondo.$tempo") }
+            val tempo = if (song.bpm > 0.0) " Tempo: ${song.bpm.roundToInt()} BPM." else ""
+            _ui.update { it.copy(songImport = null, message = "${song.title} agregada como música de fondo.$tempo") }
         }
     }
 
@@ -555,13 +573,13 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             if (others.isNotEmpty()) project?.let { refreshPeaks(it) }
             val drumsNote = when {
                 others.isEmpty() -> ""
-                others.size == 1 -> " La batería se ajustó al nuevo tempo."
-                else -> " Las baterías se ajustaron al nuevo tempo."
+                others.size == 1 -> " Batería ajustada."
+                else -> " Baterías ajustadas."
             }
             _ui.update {
                 it.copy(
                     drumsBusy = false,
-                    message = "Metrónomo a ${"%.1f".format(bpm)} BPM y la canción alineada para que su primer tiempo caiga en un compás.$drumsNote Si el primer tiempo no coincide, muévela un tiempo con los botones de la tarjeta."
+                    message = "Metrónomo a ${bpm.roundToInt()} BPM y canción alineada al compás.$drumsNote"
                 )
             }
         }
@@ -586,12 +604,12 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         val file = repository.takeFile(p.id, fileName)
         val free = app.filesDir.usableSpace
         if (free < MIN_FREE_BYTES) {
-            _ui.update { it.copy(message = "El almacenamiento del teléfono está casi lleno (quedan ${free / 1_048_576} MB). Libera espacio para poder grabar.") }
+            _ui.update { it.copy(message = "Quedan ${free / 1_048_576} MB libres. Libera espacio para grabar.") }
             return false
         }
         engine.applyMetronome(p)
         if (!NativeEngine.beginRecording(file.absolutePath, from, countIn, clicks)) {
-            _ui.update { it.copy(message = "No se pudo iniciar la grabación") }
+            _ui.update { it.copy(message = "No se pudo iniciar la grabación.") }
             return false
         }
         pendingTake = PendingTake(
@@ -605,7 +623,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             NativeEngine.restartCount()
         )
         acquireWakeLock()
-        _ui.update { it.copy(recordingTrackId = label, message = null) }
+        _ui.update { it.copy(recordingTrackId = label, takeFrom = from, takeCountIn = countIn, message = null) }
         return true
     }
 
@@ -632,7 +650,9 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             var lastHeard = 0L
             var holdString = -1
             var holdSince = 0L
+            var locked = false
             while (isActive) {
+                val started = SystemClock.elapsedRealtime()
                 val reading = NativeEngine.tunerReading()
                 val now = SystemClock.elapsedRealtime()
                 val state = _tuner.value
@@ -640,9 +660,9 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
                     lastHeard = now
                     var frequency = reading[1]
                     val onsetAge = reading.getOrElse(4) { 1000f }
-                    if (stableFrequency > 0f) {
+                    if (stableFrequency > 0f && onsetAge >= TUNER_SETTLE_MS) {
                         for (factor in floatArrayOf(2f, 3f, 0.5f)) {
-                            if (kotlin.math.abs(Tuning.cents(frequency, stableFrequency * factor)) < 35f) {
+                            if (abs(Tuning.cents(frequency, stableFrequency * factor)) < 35f) {
                                 frequency /= factor
                                 break
                             }
@@ -652,33 +672,38 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
                     if (onsetAge < TUNER_SETTLE_MS) {
                         window.clear()
                         smoothed = 0f
-                        _tuner.value = state.copy(
-                            listening = true,
-                            settling = true,
-                            note = Tuning.solfege(detectedMidi),
-                            letter = Tuning.letter(detectedMidi),
-                            octave = Tuning.octave(detectedMidi)
-                        )
-                        delay(30)
+                        locked = false
+                        if (!state.settling || state.letter != Tuning.letter(detectedMidi) || !state.listening) {
+                            _tuner.value = state.copy(
+                                listening = true,
+                                settling = true,
+                                locked = false,
+                                note = Tuning.solfege(detectedMidi),
+                                letter = Tuning.letter(detectedMidi),
+                                octave = Tuning.octave(detectedMidi)
+                            )
+                        }
+                        delay(TUNER_PERIOD_MS)
                         continue
                     }
                     val last = window.lastOrNull()
-                    if (last != null && kotlin.math.abs(Tuning.cents(frequency, last)) > 40f) window.clear()
-                    window.addLast(frequency)
-                    while (window.size > 6) window.removeFirst()
-                    val spread = if (window.size >= 2) Tuning.cents(window.max(), window.min()) else Float.MAX_VALUE
-                    val stable = window.size >= 4 && spread <= TUNER_STABLE_SPREAD
-                    val shown = if (stable) {
-                        val average = window.average().toFloat()
-                        smoothed = if (smoothed <= 0f || kotlin.math.abs(Tuning.cents(average, smoothed)) > 12f) {
-                            average
-                        } else {
-                            smoothed + 0.4f * (average - smoothed)
-                        }
-                        smoothed
-                    } else {
-                        frequency
+                    if (last != null && abs(Tuning.cents(frequency, last)) > 40f) {
+                        window.clear()
+                        smoothed = 0f
+                        locked = false
                     }
+                    window.addLast(frequency)
+                    while (window.size > 5) window.removeFirst()
+                    val spread = if (window.size >= 2) Tuning.cents(window.max(), window.min()) else Float.MAX_VALUE
+                    val stable = window.size >= 3 && spread <= TUNER_STABLE_SPREAD
+                    val recent = window.toList().takeLast(3).sorted()
+                    val center = recent[recent.size / 2]
+                    val shown = if (smoothed <= 0f || abs(Tuning.cents(center, smoothed)) > 10f) {
+                        center
+                    } else {
+                        smoothed + TUNER_SMOOTHING * (center - smoothed)
+                    }
+                    smoothed = shown
                     if (stable) stableFrequency = shown
                     val shownMidi = Tuning.nearestMidi(shown, state.reference)
                     var activeString: Int? = null
@@ -691,12 +716,12 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
                         TunerMode.Auto -> {
                             val (index, distance) = Tuning.nearestString(shown, state.tuning, state.reference)
                             val previous = state.activeString
-                            val keep = previous != null && previous != index && kotlin.math.abs(
+                            val keep = previous != null && previous != index && abs(
                                 Tuning.cents(shown, Tuning.frequency(state.tuning.strings[previous], state.reference))
-                            ) <= kotlin.math.abs(distance) + 80f
+                            ) <= abs(distance) + 80f
                             val chosen = if (keep) previous!! else index
                             val chosenDistance = Tuning.cents(shown, Tuning.frequency(state.tuning.strings[chosen], state.reference))
-                            if (kotlin.math.abs(chosenDistance) <= 350f) {
+                            if (abs(chosenDistance) <= 350f) {
                                 activeString = chosen
                                 Tuning.frequency(state.tuning.strings[chosen], state.reference)
                             } else {
@@ -705,23 +730,25 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
                         }
                     }
                     val cents = Tuning.cents(shown, target)
+                    locked = stable && if (locked) abs(cents) <= Tuning.IN_TUNE_RELEASE_CENTS else abs(cents) <= Tuning.IN_TUNE_CENTS
                     var tuned = state.tunedStrings
                     if (activeString != null && stable) {
-                        if (kotlin.math.abs(cents) <= Tuning.IN_TUNE_CENTS) {
+                        if (locked) {
                             if (holdString != activeString) {
                                 holdString = activeString
                                 holdSince = now
-                            } else if (now - holdSince >= 600L) {
+                            } else if (now - holdSince >= TUNER_CONFIRM_MS) {
                                 tuned = tuned + activeString
                             }
                         } else {
                             if (holdString == activeString) holdString = -1
-                            if (kotlin.math.abs(cents) > 8f) tuned = tuned - activeString
+                            if (abs(cents) > 8f) tuned = tuned - activeString
                         }
                     }
                     _tuner.value = state.copy(
                         listening = true,
-                        settling = !stable,
+                        settling = false,
+                        locked = locked,
                         frequency = shown,
                         note = Tuning.solfege(shownMidi),
                         letter = Tuning.letter(shownMidi),
@@ -731,14 +758,16 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
                         targetFrequency = target,
                         tunedStrings = tuned
                     )
-                } else if (now - lastHeard > 800L && state.listening) {
+                } else if (now - lastHeard > TUNER_SILENCE_MS && state.listening) {
                     window.clear()
                     stableFrequency = 0f
                     smoothed = 0f
                     holdString = -1
-                    _tuner.value = state.copy(listening = false, settling = false)
+                    locked = false
+                    _tuner.value = state.copy(listening = false, settling = false, locked = false)
                 }
-                delay(30)
+                val spent = SystemClock.elapsedRealtime() - started
+                delay((TUNER_PERIOD_MS - spent).coerceAtLeast(5L))
             }
         }
     }
@@ -782,7 +811,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     fun punchRecord(id: Int) {
         val p = project ?: return
         if (!p.loopEnabled || !p.hasLoop) {
-            _ui.update { it.copy(message = "Activa el bucle y ajusta sus extremos en la línea de tiempo para marcar la sección") }
+            _ui.update { it.copy(message = "Activa el bucle para marcar la sección.") }
             return
         }
         startPunch(id, p.loopStart, p.loopEnd)
@@ -810,7 +839,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         if (engine.status.value.outputIsSpeaker) {
             _ui.update {
                 it.copy(
-                    message = "Estás usando la bocina: su sonido entra al micrófono. Para regrabar sin rastros de la toma anterior, usa audífonos."
+                    message = "Con bocina, la toma anterior se cuela en la regrabación. Usa audífonos."
                 )
             }
         }
@@ -825,6 +854,16 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     @Volatile
     private var previewRequest = 0
     private val previewMutex = Mutex()
+
+    private var soundBankJob: Job? = null
+
+    fun prepareDrums() {
+        val rate = project?.sampleRate ?: return
+        if (soundBankJob?.isActive == true) return
+        soundBankJob = viewModelScope.launch(Dispatchers.Default) {
+            previewMutex.withLock { NativeEngine.prepareSoundBank(rate) }
+        }
+    }
 
     fun previewDrums(part: DrumPart) {
         val p = project ?: return
@@ -876,7 +915,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             val existing = trackId?.let { tid -> latest.tracks.firstOrNull { it.id == tid } }
             val track = renderDrumTrack(latest, id, existing, part)
             if (track == null) {
-                _ui.update { it.copy(drumsBusy = false, message = "No se pudo generar la batería") }
+                _ui.update { it.copy(drumsBusy = false, message = "No se pudo generar la batería.") }
                 return@launch
             }
             val others = retimeDrums(latest, part.bpm, id)
@@ -900,10 +939,9 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             val rate = current.sampleRate
             val seconds = part.bars * Drums.barFrames(part.bpm, rate, style)
             val notes = buildList {
-                add("Batería lista: ${style.name}, ${part.bars} compases a ${part.bpm.roundToInt()} BPM (${formatTime(seconds.roundToLong(), rate)}).")
-                if (others.isNotEmpty()) add(if (others.size == 1) "La otra batería pasó al mismo tempo." else "Las otras baterías pasaron al mismo tempo.")
-                if (sticksReplaceCount) add("Se quitó la cuenta previa del metrónomo: ahora cuentan las baquetas.")
-                else add("El metrónomo quedó en el mismo tempo.")
+                add("Batería lista: ${style.name}, ${part.bars} compases (${formatTime(seconds.roundToLong(), rate)}).")
+                if (others.isNotEmpty()) add(if (others.size == 1) "La otra batería pasó a este tempo." else "Las otras baterías pasaron a este tempo.")
+                if (sticksReplaceCount) add("La cuenta del metrónomo se apagó: cuentan las baquetas.")
             }
             _ui.update { it.copy(drumsBusy = false, message = notes.joinToString(" ")) }
         }
@@ -1031,7 +1069,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         scheduleProcessing(updated.id, 0L)
         ensureOctaves()
         _ui.update {
-            it.copy(message = "${updated.name} se regrabó completa. Conserva su volumen, paneo, reverberación, limpieza, ecualización y efectos.")
+            it.copy(message = "${updated.name} regrabada.")
         }
     }
 
@@ -1048,7 +1086,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         if (to - punch.from < sampleRate / 10) {
             insert.delete()
             releaseHole(base)
-            _ui.update { it.copy(message = "La grabación terminó antes de llegar al punto de entrada y se descartó; la pista quedó igual") }
+            _ui.update { it.copy(message = "Se detuvo antes del punto de entrada; la pista no cambió.") }
             return
         }
         val outName = "take_${base.id}_comp_${System.currentTimeMillis()}.wav"
@@ -1066,7 +1104,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         }
         if (result.getOrElse(0) { 0L } != 1L) {
             releaseHole(base)
-            _ui.update { it.copy(message = "La toma no cubrió la sección marcada y se descartó") }
+            _ui.update { it.copy(message = "La toma no cubrió la sección; la pista no cambió.") }
             return
         }
         val newStart = result[1]
@@ -1099,7 +1137,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         scheduleProcessing(updated.id, 0L)
         val range = "${formatTime(punch.from, sampleRate)} – ${formatTime(to, sampleRate)}"
         _ui.update {
-            it.copy(message = if (punch.open) "Se grabó ${updated.name} desde $range" else "Sección regrabada en ${updated.name}: $range")
+            it.copy(message = if (punch.open) "${updated.name}: grabado $range" else "${updated.name}: sección $range regrabada")
         }
     }
 
@@ -1121,14 +1159,20 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             _ui.update { it.copy(recordingTrackId = null) }
             val p = project ?: return@launch
             val file = repository.takeFile(p.id, take.fileName)
-            if (!result.valid || result.lengthFrames < p.sampleRate / 4) {
+            val start = result.startFrame + take.correctionFrames
+            val beforeTake = result.valid && start + result.lengthFrames - take.fromFrame < p.sampleRate / 4
+            if (!result.valid || result.lengthFrames < p.sampleRate / 4 || beforeTake) {
                 file.delete()
                 punch?.let { plan -> p.tracks.firstOrNull { it.id == plan.trackId }?.let { releaseHole(it) } }
                 retake?.let { id -> p.tracks.firstOrNull { it.id == id }?.let { engine.applyTrack(it) } }
-                _ui.update { it.copy(message = "La toma quedó vacía o fue demasiado corta y se descartó") }
+                val reason = if (beforeTake) {
+                    "Se detuvo antes de empezar; no se creó pista."
+                } else {
+                    "La toma quedó vacía y se descartó."
+                }
+                _ui.update { it.copy(message = reason) }
                 return@launch
             }
-            val start = result.startFrame + take.correctionFrames
             if (punch != null) {
                 finishPunch(p, take, start, result.lengthFrames, punch)
                 return@launch
@@ -1152,22 +1196,19 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             )
             val loaded = withContext(Dispatchers.IO) { engine.loadTrack(track, repository.takesDir(p.id)) }
             if (!loaded) {
-                _ui.update { it.copy(message = "No se pudo cargar la toma grabada") }
+                _ui.update { it.copy(message = "No se pudo cargar la toma.") }
                 return@launch
             }
             recordHistory("")
             val latest = project ?: p
             val saved = repository.save(latest.copy(tracks = latest.tracks + track, nextTrackId = take.trackId + 1))
-            val compensationMs = (take.fromFrame - take.countInFrames - start) * 1000.0 / p.sampleRate
-            val method = if (result.timestampBased) "marcas de tiempo del sistema" else "estimación de latencia"
-            val calibrated = if (take.correctionFrames != 0L) " + calibración" else ""
-            val overruns = if (result.overruns > 0) " Se perdieron datos ${result.overruns} veces." else ""
+            val overruns = if (result.overruns > 0) " Hubo cortes en la grabación." else ""
             val routeChanged = engine.routeGeneration != take.routeGeneration || NativeEngine.restartCount() != take.restarts
-            val routeWarning = if (routeChanged) " La salida de audio cambió durante la toma: revisa que esté sincronizada y ajústala con los botones de ms si hace falta." else ""
+            val routeWarning = if (routeChanged) " La salida cambió durante la toma; revisa la sincronía." else ""
             _ui.update {
                 it.copy(
                     project = saved,
-                    message = "Toma guardada. Compensación ≈ ${"%.1f".format(compensationMs)} ms ($method$calibrated).$overruns$routeWarning"
+                    message = "Toma guardada.$overruns$routeWarning"
                 )
             }
             refreshPeaks(saved)
@@ -1227,7 +1268,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
 
     private suspend fun handleProcessed(id: Int, dir: File, settings: ProcessingSettings, outName: String, stats: FloatArray) {
         if (stats.getOrElse(0) { 0f } < 0.5f) {
-            _ui.update { it.copy(message = "No se pudo procesar el audio de la pista") }
+            _ui.update { it.copy(message = "No se pudo procesar el audio de la pista.") }
             return
         }
         val info = ProcessingInfo(
@@ -1291,18 +1332,33 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             }
             _ui.update { it.copy(analyzingReference = false) }
             if (tone == null) {
-                _ui.update { it.copy(message = "No se pudo leer ese audio. Prueba con un MP3, M4A, WAV u OGG de al menos unos segundos") }
+                _ui.update { it.copy(message = "No se pudo leer ese audio. Usa MP3, M4A, WAV u OGG.") }
                 return@launch
             }
             updateProject(history = null) { it.copy(referenceTone = tone) }
             updateProcessing(id) { it.copy(matchReference = tone, matchAmount = if (it.matchAmount < 0.05f) ProcessingSettings.DEFAULT_MATCH else it.matchAmount) }
-            _ui.update { it.copy(message = "Referencia ${tone.name} analizada") }
+            _ui.update { it.copy(message = "Referencia ${tone.name} lista.") }
         }
     }
 
+    private var octaveCheck: Job? = null
+
     fun updateEffects(id: Int, transform: (TrackEffects) -> TrackEffects) {
+        val before = project?.tracks?.firstOrNull { it.id == id }?.effects
         updateTrack(id, "fx:$id") { it.copy(effects = transform(it.effects)) }
-        ensureOctaves()
+        val after = project?.tracks?.firstOrNull { it.id == id }?.effects
+        val modeChanged = before == null || after == null ||
+            before.needsOctave != after.needsOctave || before.needsBass != after.needsBass ||
+            before.needsVoice != after.needsVoice || before.needsVocal != after.needsVocal
+        octaveCheck?.cancel()
+        if (modeChanged) {
+            ensureOctaves()
+        } else {
+            octaveCheck = viewModelScope.launch {
+                delay(OCTAVE_CHECK_DELAY_MS)
+                ensureOctaves()
+            }
+        }
     }
 
     fun applyEffectStyle(id: Int, style: EffectStyle) {
@@ -1315,7 +1371,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         viewModelScope.launch {
             val preset = app.presets.save(name, effects)
             updateTrack(id) { it.copy(effects = it.effects.copy(style = preset.styleId)) }
-            _ui.update { it.copy(message = "Ajuste ${preset.name} guardado") }
+            _ui.update { it.copy(message = "Ajuste ${preset.name} guardado.") }
         }
     }
 
@@ -1332,7 +1388,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         viewModelScope.launch {
             val preset = app.presets.presets.value.firstOrNull { it.id == presetId } ?: return@launch
             app.presets.delete(presetId)
-            _ui.update { it.copy(message = "Ajuste ${preset.name} eliminado") }
+            _ui.update { it.copy(message = "Ajuste ${preset.name} eliminado.") }
         }
     }
 
@@ -1412,51 +1468,110 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
 
     fun export(options: ExportOptions) {
         val p = project ?: return
-        if (_ui.value.export == ExportState.Running) return
+        if (_ui.value.export is ExportState.Running) return
         if (p.tracks.isEmpty()) {
             _ui.update { it.copy(export = ExportState.Failed("No hay pistas para exportar")) }
             return
         }
         if (pendingTake != null || isCalibrating) return
         NativeEngine.stop()
-        _ui.update { it.copy(export = ExportState.Running) }
+        exportCancelled.set(false)
+        NativeEngine.exportReset()
+        _exportProgress.value = 0f
+        _ui.update { it.copy(export = ExportState.Running()) }
+        acquireWakeLock()
         viewModelScope.launch {
             processingJobs.values.toList().forEach { it.join() }
             val latest = project ?: p
-            withContext(Dispatchers.Default) {
-                latest.tracks.filter { it.effects.needsOctave }.forEach { NativeEngine.prepareOctave(it.id) }
-                latest.tracks.filter { it.effects.needsBass }.forEach { NativeEngine.prepareBass(it.id) }
-                latest.tracks.filter { it.effects.needsVoice }.forEach { NativeEngine.prepareVoice(it.id) }
-                latest.tracks.filter { it.effects.needsVocal }.forEach { NativeEngine.prepareVocal(it.id) }
+            if (!exportCancelled.get()) {
+                withContext(Dispatchers.Default) {
+                    latest.tracks.filter { it.effects.needsOctave }.forEach { NativeEngine.prepareOctave(it.id) }
+                    latest.tracks.filter { it.effects.needsBass }.forEach { NativeEngine.prepareBass(it.id) }
+                    latest.tracks.filter { it.effects.needsVoice }.forEach { NativeEngine.prepareVoice(it.id) }
+                    latest.tracks.filter { it.effects.needsVocal }.forEach { NativeEngine.prepareVocal(it.id) }
+                }
             }
             val reverbTail = if (latest.reverbType == Project.REVERB_OFF) latest.sampleRate / 2L else (latest.sampleRate * 2.8).toLong()
             val tail = reverbTail + (latest.effectsTailSeconds * latest.sampleRate).toLong()
             val excluded = if (options.includeBacking) emptyList() else latest.tracks.filter { it.backing != null }
-            excluded.forEach { NativeEngine.setTrackParams(it.id, it.linearGain, it.pan, true, false, it.send) }
-            val kept = latest.tracks.filter { t -> excluded.none { it.id == t.id } }
-            val range = if (kept.isEmpty()) latest else latest.copy(tracks = kept)
-            val outcome = try {
-                runCatching { app.exporter.export(range, options, tail) }.getOrNull()
-            } finally {
-                excluded.forEach { engine.applyTrack(it) }
+            val countOnly = latest.tracks.mapNotNull { track ->
+                val part = track.drums ?: return@mapNotNull null
+                if (part.sticksInTake) return@mapNotNull null
+                val lead = Drums.leadFrames(part, latest.sampleRate)
+                if (lead <= 0L) null else track to track.copy(trimStartFrames = maxOf(track.trimStartFrames, lead))
             }
+            val trimmed = countOnly.associate { (_, copy) -> copy.id to copy }
+            val outcome = if (exportCancelled.get()) null else {
+                excluded.forEach { NativeEngine.setTrackParams(it.id, it.linearGain, it.pan, true, false, it.send) }
+                countOnly.forEach { (_, copy) -> engine.applyTrack(copy) }
+                val kept = latest.tracks.filter { t -> excluded.none { it.id == t.id } }.map { trimmed[it.id] ?: it }
+                val range = if (kept.isEmpty()) latest else latest.copy(tracks = kept)
+                try {
+                    runCatching {
+                        app.exporter.export(range, options, tail, { exportCancelled.get() }) { value -> _exportProgress.value = value }
+                    }.getOrNull()
+                } finally {
+                    countOnly.forEach { (original, _) -> engine.applyTrack(original) }
+                    excluded.forEach { engine.applyTrack(it) }
+                }
+            }
+            releaseWakeLock()
             _ui.update {
-                it.copy(export = if (outcome != null) ExportState.Done(outcome) else ExportState.Failed("No se pudo exportar la mezcla"))
+                when {
+                    exportCancelled.get() -> it.copy(export = ExportState.Idle, message = "Exportación cancelada.")
+                    outcome != null -> it.copy(export = ExportState.Done(outcome))
+                    else -> it.copy(export = ExportState.Failed("No se pudo exportar la mezcla. Revisa que haya espacio libre en el teléfono e inténtalo de nuevo."))
+                }
+            }
+        }
+    }
+
+    fun cancelExport() {
+        val state = _ui.value.export
+        if (state !is ExportState.Running || state.cancelling) return
+        exportCancelled.set(true)
+        NativeEngine.exportCancel()
+        _ui.update { it.copy(export = ExportState.Running(cancelling = true)) }
+    }
+
+    fun saveExport(tree: Uri) {
+        val state = _ui.value.export as? ExportState.Done ?: return
+        if (state.saving) return
+        exportPrefs.edit().putString("folder", tree.toString()).apply()
+        _ui.update { it.copy(export = state.copy(saving = true)) }
+        viewModelScope.launch {
+            val saved = app.exporter.saveTo(tree, state.outcome)
+            _ui.update { current ->
+                val done = current.export as? ExportState.Done ?: return@update current
+                if (saved != null) {
+                    current.copy(export = done.copy(saving = false, savedTo = saved))
+                } else {
+                    current.copy(
+                        export = done.copy(saving = false),
+                        message = "No se pudo guardar ahí. Elige otra carpeta."
+                    )
+                }
             }
         }
     }
 
     fun dismissExport() {
+        if (_ui.value.export is ExportState.Running) return
         _ui.update { it.copy(export = ExportState.Idle) }
     }
 
     private fun refreshPeaks(p: Project) {
         viewModelScope.launch {
             val peaks = withContext(Dispatchers.Default) {
-                p.tracks.associate { it.id to NativeEngine.trackPeaks(it.id, PEAK_BUCKETS) }
+                p.tracks.associate { it.id to NativeEngine.trackPeaks(it.id, peakBuckets(it.lengthFrames, p.sampleRate)) }
             }
             _ui.update { it.copy(peaks = peaks) }
         }
+    }
+
+    private fun peakBuckets(lengthFrames: Long, sampleRate: Int): Int {
+        val perSecond = (lengthFrames * PEAKS_PER_SECOND / sampleRate.coerceAtLeast(1)).toInt()
+        return perSecond.coerceIn(PEAK_BUCKETS, MAX_PEAK_BUCKETS)
     }
 
     private fun recordHistory(key: String) {
@@ -1583,14 +1698,13 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         it.copy(startFrame = it.startFrame + (milliseconds * sampleRate / 1000.0).roundToLong())
     }
 
-    fun resetTrackMix(id: Int) = updateTrack(id) {
+    fun resetTrackLevels(id: Int) = updateTrack(id) {
         val defaults = TrackModel(id = it.id, name = it.name, fileName = it.fileName, startFrame = 0L, lengthFrames = 0L)
-        it.copy(
-            startFrame = it.measuredStartFrame + it.appliedCorrectionFrames,
-            gainDb = defaults.gainDb,
-            pan = defaults.pan,
-            send = defaults.send
-        )
+        it.copy(gainDb = defaults.gainDb, pan = defaults.pan, send = defaults.send)
+    }
+
+    fun resetTrackSync(id: Int) = updateTrack(id) {
+        it.copy(startFrame = it.measuredStartFrame + it.appliedCorrectionFrames)
     }
 
     fun renameTrack(id: Int, name: String) = updateTrack(id) { it.copy(name = name.trim().ifEmpty { it.name }) }
@@ -1613,7 +1727,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     fun setBpm(bpm: Float) {
         val p = project ?: return
         if (p.tracks.any { it.drums != null }) {
-            _ui.update { it.copy(message = "El tempo lo marca la batería. Cámbialo desde Editar en la tarjeta de la batería; todas las baterías se ajustan juntas.") }
+            _ui.update { it.copy(message = "El tempo lo marca la batería. Cámbialo en Editar batería.") }
             return
         }
         updateProject(history = "bpm") { it.copy(bpm = bpm.coerceIn(30f, 300f)) }
@@ -1623,7 +1737,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     fun setBeatsPerBar(beats: Int) {
         val p = project ?: return
         if (p.tracks.any { it.drums != null } && beats != p.beatsPerBar) {
-            _ui.update { it.copy(message = "Los ritmos de batería son de cuatro tiempos, así que el compás queda en 4/4 mientras haya batería en el proyecto.") }
+            _ui.update { it.copy(message = "Con batería, el compás queda en 4/4.") }
             return
         }
         updateProject { it.copy(beatsPerBar = beats.coerceIn(1, 12)) }
@@ -1637,7 +1751,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     fun setCountInBars(bars: Int) {
         val p = project ?: return
         if (bars > 0 && hasSticks(p)) {
-            _ui.update { it.copy(message = "La batería ya cuenta con baquetas. Para usar la cuenta del metrónomo, desactiva la cuenta con baquetas desde Editar en la batería.") }
+            _ui.update { it.copy(message = "La batería ya cuenta con baquetas. Desactívalas en Editar batería.") }
             return
         }
         updateProject { it.copy(countInBars = bars.coerceIn(0, 4)) }
@@ -1650,7 +1764,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
 
     fun selectInput(id: Int) {
         if (!isStopped || pendingTake != null || isCalibrating) {
-            _ui.update { it.copy(message = "Detén la reproducción antes de cambiar el micrófono") }
+            _ui.update { it.copy(message = "Detén la reproducción para cambiar el micrófono.") }
             return
         }
         _ui.update { it.copy(selectedInputId = id) }
@@ -1660,7 +1774,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     fun startCalibration() {
         if (!_ui.value.engineReady || pendingTake != null || !isStopped || isCalibrating) return
         if (engine.status.value.settling) {
-            _ui.update { it.copy(message = "La salida de audio está cambiando. Espera un par de segundos y vuelve a calibrar.") }
+            _ui.update { it.copy(message = "La salida de audio está cambiando. Espera un momento.") }
             return
         }
         val routeAtStart = engine.status.value.routeKey
@@ -1674,7 +1788,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         NativeEngine.setMetronome(true, CalibrationAnalyzer.BPM, CalibrationAnalyzer.BEATS_PER_BAR, 0.7f)
         if (!NativeEngine.beginRecording(file.absolutePath, 0L, countIn, true)) {
             project?.let { engine.applyMetronome(it) }
-            _ui.update { it.copy(message = "No se pudo iniciar la calibración") }
+            _ui.update { it.copy(message = "No se pudo iniciar la calibración.") }
             return
         }
         acquireWakeLock()
@@ -1700,18 +1814,17 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
             file.delete()
             val routeChanged = engine.routeGeneration != generationAtStart || NativeEngine.restartCount() != restartsAtStart
             val message = if (routeChanged) {
-                "La salida de audio cambió durante la calibración (se conectó o desconectó un dispositivo). No se guardó nada; vuelve a calibrar con la salida que vas a usar."
+                "La salida cambió durante la calibración. Calibra de nuevo."
             } else if (analysis == null) {
-                "No se pudo leer la grabación de calibración. Inténtalo de nuevo."
+                "No se pudo leer la calibración. Inténtalo de nuevo."
             } else {
                 val correction = analysis.correctionFrames
                 if (correction == null) {
-                    "Solo se detectaron ${analysis.detected} de ${analysis.total} golpes. Da golpes más marcados, acerca la guitarra al micrófono o usa el modo con el audífono junto al micrófono."
+                    "Solo se oyeron ${analysis.detected} de ${analysis.total} golpes. Golpea más fuerte o acerca el audífono al micrófono."
                 } else {
                     engine.saveCalibrationFor(routeAtStart, correction)
                     val ms = correction * 1000.0 / sr
-                    val spread = analysis.spreadMs?.let { ", dispersión ${"%.1f".format(it)} ms" } ?: ""
-                    "Calibración guardada para $outputAtStart: ajuste ${"%+.1f".format(ms)} ms, ${analysis.detected}/${analysis.total} detectados$spread"
+                    "Calibración guardada: ${"%+.1f".format(ms)} ms."
                 }
             }
             _ui.update { it.copy(calibration = CalibrationPhase.Idle, message = message) }
@@ -1739,7 +1852,7 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
         if (isCalibrating || pendingTake != null) return
         val output = engine.status.value.outputName
         engine.clearCalibration()
-        _ui.update { it.copy(message = "Calibración eliminada para $output. Las demás salidas conservan la suya.") }
+        _ui.update { it.copy(message = "Calibración de $output eliminada.") }
     }
 
     private fun acquireWakeLock() {
@@ -1756,6 +1869,10 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
     }
 
     override fun onCleared() {
+        if (_ui.value.export is ExportState.Running) {
+            exportCancelled.set(true)
+            NativeEngine.exportCancel()
+        }
         stopPreview()
         pollJob?.cancel()
         calibrationJob?.cancel()
@@ -1811,10 +1928,17 @@ class StudioViewModel(private val app: DarmixStudioApp, private val projectId: S
 
     companion object {
         const val PEAK_BUCKETS = 900
+        const val PEAKS_PER_SECOND = 200L
+        const val MAX_PEAK_BUCKETS = 240_000
         private const val HISTORY_LIMIT = 100
         private const val HISTORY_MERGE_MS = 1500L
-        private const val TUNER_SETTLE_MS = 250f
+        private const val TUNER_SETTLE_MS = 110f
+        private const val OCTAVE_CHECK_DELAY_MS = 180L
         private const val TUNER_STABLE_SPREAD = 6f
+        private const val TUNER_SMOOTHING = 0.45f
+        private const val TUNER_PERIOD_MS = 25L
+        private const val TUNER_CONFIRM_MS = 450L
+        private const val TUNER_SILENCE_MS = 650L
         private const val MIN_FREE_BYTES = 200L * 1_048_576L
         private const val STOP_FREE_BYTES = 60L * 1_048_576L
         private const val PUNCH_DECLICK_FRAMES = 96L

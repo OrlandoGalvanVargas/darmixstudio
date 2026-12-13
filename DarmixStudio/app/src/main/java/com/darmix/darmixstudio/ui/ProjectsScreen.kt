@@ -999,7 +999,7 @@ private fun Waves(modifier: Modifier) {
 }
 
 @Composable
-private fun LightSystemBarIcons() {
+internal fun LightSystemBarIcons() {
     val view = LocalView.current
     val context = LocalContext.current
     if (view.isInEditMode) return

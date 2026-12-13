@@ -502,6 +502,11 @@ void SoundBank::release() {
     mSampleRate = 0;
 }
 
+bool SoundBank::prepare(int32_t sampleRate) {
+    std::lock_guard<std::mutex> lock(mMutex);
+    return ensureLoaded(sampleRate);
+}
+
 bool SoundBank::ensureLoaded(int32_t sampleRate) {
     if (mSynth != nullptr && mSampleRate == sampleRate) return true;
     release();

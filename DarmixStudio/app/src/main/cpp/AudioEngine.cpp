@@ -842,7 +842,7 @@ PitchReading AudioEngine::tunerReading() {
     for (int32_t i = 0; i < window; ++i) {
         recent[static_cast<size_t>(i)] = mTunerRing[static_cast<size_t>((start + static_cast<uint64_t>(i)) & (kTunerCapacity - 1))];
     }
-    return mPitch->detect(recent.data(), window);
+    return mPitch->detect(recent.data(), window, end);
 }
 
 std::vector<float> AudioEngine::trackPeaks(int32_t id, int32_t buckets) {
@@ -1268,6 +1268,19 @@ std::vector<double> AudioEngine::latencyInfo() {
     return info;
 }
 
+void AudioEngine::resetExport() {
+    mExportCancel.store(false, std::memory_order_release);
+    mExportProgress.store(0.0f, std::memory_order_release);
+}
+
+void AudioEngine::cancelExport() {
+    mExportCancel.store(true, std::memory_order_release);
+}
+
+float AudioEngine::exportProgress() const {
+    return mExportProgress.load(std::memory_order_acquire);
+}
+
 ExportResult AudioEngine::exportMix(const ExportRequest &request) {
     ExportResult result;
     std::vector<std::shared_ptr<Track>> tracks;
@@ -1291,6 +1304,13 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
     const int64_t start = request.startFrame;
     const int64_t total = request.endFrame - request.startFrame;
     if (total <= 0) return result;
+    const double work = static_cast<double>(total) * (2.0 + static_cast<double>(request.stemIds.size()));
+    double done = 0.0;
+    auto advance = [&](int64_t frames) {
+        done += static_cast<double>(frames);
+        mExportProgress.store(static_cast<float>(std::min(1.0, done / work)), std::memory_order_release);
+    };
+    auto cancelled = [&]() { return mExportCancel.load(std::memory_order_acquire); };
 
     bool anySolo = false;
     for (auto &t : tracks) anySolo = anySolo || t->solo.load(std::memory_order_relaxed);
@@ -1390,6 +1410,10 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
     bool writeOk = true;
 
     for (int64_t offset = 0; offset < total; offset += block) {
+        if (cancelled()) {
+            writeOk = false;
+            break;
+        }
         const int32_t frames = static_cast<int32_t>(std::min<int64_t>(block, total - offset));
         std::fill(left.begin(), left.begin() + frames, 0.0f);
         std::fill(right.begin(), right.begin() + frames, 0.0f);
@@ -1438,6 +1462,7 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
         }
         writeOk = writeOk && std::fwrite(interleaved.data(), sizeof(float), static_cast<size_t>(frames) * 2, temp) ==
                              static_cast<size_t>(frames) * 2;
+        advance(frames);
     }
     std::fclose(temp);
     if (!writeOk) {
@@ -1488,11 +1513,19 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
 
     size_t read;
     while ((read = std::fread(interleaved.data(), sizeof(float), interleaved.size(), temp)) > 0) {
+        if (cancelled()) {
+            std::fclose(temp);
+            std::remove(tempPath.c_str());
+            wav24.close();
+            wav16.close();
+            return result;
+        }
         for (size_t i = 0; i + 1 < read; i += 2) {
             float ol;
             float orr;
             if (limiter.push(interleaved[i] * gain, interleaved[i + 1] * gain, ol, orr)) emit(ol, orr);
         }
+        advance(static_cast<int64_t>(read / 2));
     }
     for (int32_t i = 0; i < limiter.latency(); ++i) {
         float ol;
@@ -1514,6 +1547,7 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
 
     bool stemsOk = true;
     for (size_t s = 0; s < request.stemIds.size() && s < request.stemPaths.size(); ++s) {
+        if (cancelled()) return result;
         const Track *track = nullptr;
         for (auto &t : tracks) {
             if (t->id == request.stemIds[s]) track = t.get();
@@ -1536,12 +1570,14 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
             std::vector<float> stereo(static_cast<size_t>(block) * 2);
             for (int64_t offset = 0; offset < total; offset += block) {
                 const int32_t frames = static_cast<int32_t>(std::min<int64_t>(block, total - offset));
+                if (cancelled()) break;
                 renderFx(*stemFx, *track, octave, bassShift, bassSub, trackStart, start + offset, frames);
                 for (int32_t i = 0; i < frames; ++i) {
                     stereo[static_cast<size_t>(i) * 2] = fxLeft[static_cast<size_t>(i)] * g;
                     stereo[static_cast<size_t>(i) * 2 + 1] = fxRight[static_cast<size_t>(i)] * g;
                 }
                 stem.write(stereo.data(), static_cast<size_t>(frames));
+                advance(frames);
             }
             stemsOk = stem.close() && stemsOk;
             continue;
@@ -1550,6 +1586,7 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
         std::vector<float> buffer(static_cast<size_t>(block));
         for (int64_t offset = 0; offset < total; offset += block) {
             const int32_t frames = static_cast<int32_t>(std::min<int64_t>(block, total - offset));
+            if (cancelled()) break;
             for (int32_t i = 0; i < frames; ++i) {
                 const int64_t idx = start + offset + i - trackStart;
                 buffer[static_cast<size_t>(i)] = (idx >= window.begin && idx < window.end)
@@ -1557,10 +1594,11 @@ ExportResult AudioEngine::exportMix(const ExportRequest &request) {
                                                  : 0.0f;
             }
             stem.write(buffer.data(), static_cast<size_t>(frames));
+            advance(frames);
         }
         stemsOk = stem.close() && stemsOk;
     }
 
-    result.ok = closed && stemsOk && result.frames > 0;
+    result.ok = closed && stemsOk && result.frames > 0 && !cancelled();
     return result;
 }

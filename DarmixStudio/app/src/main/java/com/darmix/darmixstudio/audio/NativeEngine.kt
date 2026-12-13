@@ -34,6 +34,7 @@ object NativeEngine {
     external fun prepareBass(id: Int): Boolean
     external fun hasBass(id: Int): Boolean
     external fun setSoundBank(assets: AssetManager, name: String)
+    external fun prepareSoundBank(sampleRate: Int): Boolean
     external fun prepareVoice(id: Int): Boolean
     external fun hasVoice(id: Int): Boolean
     external fun voiceProgress(id: Int): Float
@@ -71,6 +72,9 @@ object NativeEngine {
         fadeFrames: Long,
         outPath: String
     ): LongArray
+    external fun exportReset()
+    external fun exportCancel()
+    external fun exportProgress(): Float
     external fun exportMix(
         mixPath: String,
         mix16Path: String,

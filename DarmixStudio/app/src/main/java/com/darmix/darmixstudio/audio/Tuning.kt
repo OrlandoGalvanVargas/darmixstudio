@@ -32,16 +32,18 @@ data class TunerState(
     val activeString: Int? = null,
     val targetFrequency: Float = 0f,
     val tunedStrings: Set<Int> = emptySet(),
-    val tonePlaying: Boolean = false
+    val tonePlaying: Boolean = false,
+    val locked: Boolean = false
 ) {
     val ready: Boolean get() = listening && !settling
-    val inTune: Boolean get() = ready && abs(cents) <= Tuning.IN_TUNE_CENTS
+    val inTune: Boolean get() = ready && locked
     val hasTarget: Boolean get() = mode != TunerMode.Chromatic && activeString != null
 }
 
 object Tuning {
     const val DEFAULT_REFERENCE = 440f
     const val IN_TUNE_CENTS = 3f
+    const val IN_TUNE_RELEASE_CENTS = 5f
     const val CUSTOM_ID = "personalizada"
 
     private val solfege = listOf("Do", "Do♯", "Re", "Re♯", "Mi", "Fa", "Fa♯", "Sol", "Sol♯", "La", "La♯", "Si")

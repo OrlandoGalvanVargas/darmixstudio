@@ -244,6 +244,9 @@ public:
     void setTrackParams(int32_t id, float gain, float pan, bool mute, bool solo, float send);
     void setReverb(int32_t type, float returnLevel);
     ExportResult exportMix(const ExportRequest &request);
+    void resetExport();
+    void cancelExport();
+    float exportProgress() const;
     void setTrackStart(int32_t id, int64_t startFrame);
     void setTrackEdit(int32_t id, int64_t trimStart, int64_t trimEnd, int64_t fadeIn, int64_t fadeOut);
     void setTrackHole(int32_t id, int64_t from, int64_t to);
@@ -354,6 +357,8 @@ private:
     std::atomic<uint64_t> mCallbackEpoch{0};
 
     std::atomic<float> mMasterGain{1.0f};
+    std::atomic<bool> mExportCancel{false};
+    std::atomic<float> mExportProgress{0.0f};
     static constexpr int32_t kTunerCapacity = 32768;
     std::vector<float> mTunerRing = std::vector<float>(kTunerCapacity, 0.0f);
     std::atomic<uint64_t> mTunerWrite{0};
